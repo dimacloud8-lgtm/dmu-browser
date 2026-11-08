@@ -82,7 +82,7 @@ if ($crtDir) {
 
 foreach ($required in @("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll", "Qt6Widgets.dll")) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $required))) {
-        Fail "У пакеті відсутній $required: розгортання Qt неповне."
+        Fail "У пакеті відсутній ${required}: розгортання Qt неповне."
     }
 }
 
