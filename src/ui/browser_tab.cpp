@@ -1,0 +1,187 @@
+#include "browser_tab.h"
+
+#include "core/url_utils.h"
+#include "permission_prompter.h"
+
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QShortcut>
+#include <QSplitter>
+#include <QVBoxLayout>
+#include <QWebEngineCertificateError>
+#include <QWebEngineFindTextResult>
+#include <QWebEngineFullScreenRequest>
+#include <QWebEngineProfile>
+#include <QWebEngineView>
+#include <algorithm>
+
+namespace dmu {
+
+namespace {
+constexpr double MinimumZoom = 0.25;
+constexpr double MaximumZoom = 5.0;
+}
+
+BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
+    : QWidget(parent), devToolsAllowed_(services.devToolsAllowed)
+{
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    progress_ = new QProgressBar(this);
+    progress_->setTextVisible(false);
+    progress_->setFixedHeight(3);
+    progress_->setRange(0, 100);
+    progress_->hide();
+    layout->addWidget(progress_);
+
+    splitter_ = new QSplitter(Qt::Vertical, this);
+    view_ = new QWebEngineView(splitter_);
+    page_ = new BrowserPage(services.profile, services.policy, view_);
+    page_->setWindowFactory(services.windowFactory);
+    view_->setPage(page_);
+    splitter_->addWidget(view_);
+    layout->addWidget(splitter_, 1);
+
+    buildFindBar(this);
+    layout->addWidget(findBar_);
+
+    if (services.prompter) services.prompter->attach(page_);
+
+    connect(view_, &QWebEngineView::titleChanged, this, &BrowserTab::titleChanged);
+    connect(view_, &QWebEngineView::urlChanged, this, &BrowserTab::urlChanged);
+    connect(view_, &QWebEngineView::iconChanged, this, &BrowserTab::iconChanged);
+
+    connect(view_, &QWebEngineView::loadStarted, this, [this] {
+        loading_ = true;
+        progress_->setValue(0);
+        progress_->show();
+        emit loadStateChanged(true);
+    });
+    connect(view_, &QWebEngineView::loadProgress, this, [this](int value) {
+        progress_->setValue(value);
+        emit navigationStateChanged();
+    });
+    connect(view_, &QWebEngineView::loadFinished, this, [this](bool ok) {
+        loading_ = false;
+        progress_->hide();
+        emit loadStateChanged(false);
+        emit navigationStateChanged();
+        if (ok && !isInternal()) emit pageVisited(url(), title());
+    });
+
+    connect(page_, &QWebEnginePage::fullScreenRequested, this,
+            [this](QWebEngineFullScreenRequest request) {
+        request.accept();
+        emit fullScreenToggled(request.toggleOn());
+    });
+    connect(page_, &QWebEnginePage::certificateError, this,
+            [this](QWebEngineCertificateError error) {
+        // Never allow bypassing certificate errors in a commercial build.
+        error.rejectCertificate();
+        emit statusMessage(QStringLiteral("Помилка сертифіката: %1 (%2)")
+                               .arg(error.description(), error.url().host()));
+    });
+    connect(page_, &BrowserPage::navigationBlocked, this, [this](const QUrl &blocked) {
+        emit statusMessage(QStringLiteral("Навігацію заблоковано: ") + blocked.toDisplayString());
+    });
+    connect(page_, &QWebEnginePage::linkHovered, this, [this](const QUrl &link) {
+        emit statusMessage(link.toDisplayString());
+    });
+}
+
+void BrowserTab::buildFindBar(QWidget *container)
+{
+    findBar_ = new QWidget(container);
+    auto *row = new QHBoxLayout(findBar_);
+    row->setContentsMargins(6, 3, 6, 3);
+
+    findInput_ = new QLineEdit(findBar_);
+    findInput_->setPlaceholderText(QStringLiteral("Знайти на сторінці"));
+    findInput_->setClearButtonEnabled(true);
+    findStatus_ = new QLabel(findBar_);
+    auto *previous = new QPushButton(QStringLiteral("↑"), findBar_);
+    auto *next = new QPushButton(QStringLiteral("↓"), findBar_);
+    auto *close = new QPushButton(QStringLiteral("✕"), findBar_);
+    for (auto *button : {previous, next, close}) button->setFixedWidth(32);
+
+    row->addWidget(findInput_, 1);
+    row->addWidget(findStatus_);
+    row->addWidget(previous);
+    row->addWidget(next);
+    row->addWidget(close);
+    findBar_->hide();
+
+    connect(findInput_, &QLineEdit::textChanged, this, [this] { runFind(true); });
+    connect(findInput_, &QLineEdit::returnPressed, this, [this] { runFind(true); });
+    connect(next, &QPushButton::clicked, this, [this] { runFind(true); });
+    connect(previous, &QPushButton::clicked, this, [this] { runFind(false); });
+    connect(close, &QPushButton::clicked, this, [this] {
+        findBar_->hide();
+        page_->findText({});
+        view_->setFocus();
+    });
+    auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), findBar_);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, close, &QPushButton::click);
+
+    connect(page_, &QWebEnginePage::findTextFinished, this,
+            [this](const QWebEngineFindTextResult &result) {
+        findStatus_->setText(findInput_->text().isEmpty()
+            ? QString()
+            : QStringLiteral("%1/%2").arg(result.activeMatch()).arg(result.numberOfMatches()));
+    });
+}
+
+void BrowserTab::runFind(bool forward)
+{
+    QWebEnginePage::FindFlags flags;
+    if (!forward) flags |= QWebEnginePage::FindBackward;
+    page_->findText(findInput_->text(), flags);
+}
+
+void BrowserTab::showFindBar()
+{
+    findBar_->show();
+    findInput_->setFocus();
+    findInput_->selectAll();
+}
+
+void BrowserTab::load(const QUrl &target) { view_->setUrl(target); }
+
+void BrowserTab::showInternalHtml(const QString &html) { page_->showInternalHtml(html); }
+
+QUrl BrowserTab::url() const { return view_->url(); }
+QString BrowserTab::title() const { return view_->title(); }
+bool BrowserTab::isInternal() const { return url::isInternalUrl(view_->url()); }
+
+void BrowserTab::zoomBy(double delta)
+{
+    view_->setZoomFactor(std::clamp(view_->zoomFactor() + delta, MinimumZoom, MaximumZoom));
+    emit statusMessage(QStringLiteral("Масштаб: %1%").arg(qRound(view_->zoomFactor() * 100)));
+}
+
+void BrowserTab::resetZoom() { view_->setZoomFactor(1.0); }
+
+void BrowserTab::toggleDevTools()
+{
+    if (!devToolsAllowed_) return;
+    if (!devToolsView_) {
+        devToolsView_ = new QWebEngineView(splitter_);
+        auto *devPage = new QWebEnginePage(page_->profile(), devToolsView_);
+        devToolsView_->setPage(devPage);
+        page_->setDevToolsPage(devPage);
+        splitter_->addWidget(devToolsView_);
+        splitter_->setSizes({600, 300});
+        return;
+    }
+    devToolsView_->setVisible(!devToolsView_->isVisible());
+}
+
+void BrowserTab::printToPdf(const QString &path) { page_->printToPdf(path); }
+
+} // namespace dmu

@@ -1,0 +1,87 @@
+#include "browser_page.h"
+
+#include "core/url_utils.h"
+
+#include <QDesktopServices>
+#include <QMessageBox>
+#include <QTimer>
+
+namespace dmu {
+
+namespace {
+constexpr int PopupWindowMs = 2000;
+constexpr int MaxPopupsPerWindow = 3;
+
+QString blockedPageHtml(const QUrl &url)
+{
+    return QStringLiteral(
+        "<!doctype html><meta charset=utf-8>"
+        "<meta http-equiv=Content-Security-Policy content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+        "<title>Заблоковано</title><style>"
+        "body{font:16px system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px;color:#222;background:#fff}"
+        "@media(prefers-color-scheme:dark){body{color:#eee;background:#1c1c1e}}"
+        "h1{font-size:22px}code{word-break:break-all}</style>"
+        "<h1>Доступ заблоковано політикою організації</h1>"
+        "<p>Адміністратор обмежив перехід на цю адресу:</p><p><code>%1</code></p>")
+        .arg(url.toDisplayString().toHtmlEscaped());
+}
+} // namespace
+
+BrowserPage::BrowserPage(QWebEngineProfile *profile, const Policy *policy, QObject *parent)
+    : QWebEnginePage(profile, parent), policy_(policy)
+{
+    popupWindow_.start();
+}
+
+void BrowserPage::showInternalHtml(const QString &html)
+{
+    loadingInternal_ = true;
+    setHtml(html, QUrl(QStringLiteral("about:blank")));
+}
+
+bool BrowserPage::allowPopup()
+{
+    if (popupWindow_.elapsed() > PopupWindowMs) {
+        popupWindow_.restart();
+        popupCount_ = 0;
+    }
+    return ++popupCount_ <= MaxPopupsPerWindow;
+}
+
+QWebEnginePage *BrowserPage::createWindow(WebWindowType type)
+{
+    if (!windowFactory_ || !allowPopup()) return nullptr;
+    return windowFactory_(type);
+}
+
+bool BrowserPage::acceptNavigationRequest(const QUrl &url, NavigationType type,
+                                          bool isMainFrame)
+{
+    Q_UNUSED(type)
+    if (!isMainFrame) return true;
+
+    if (loadingInternal_ && url.scheme() == QLatin1String("data")) {
+        loadingInternal_ = false;
+        return true;
+    }
+    if (url::isExternalScheme(url)) {
+        const auto answer = QMessageBox::question(
+            nullptr, QStringLiteral("Зовнішня програма"),
+            QStringLiteral("Відкрити зовнішнє посилання?\n%1").arg(url.toDisplayString()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer == QMessageBox::Yes) QDesktopServices::openUrl(url);
+        return false;
+    }
+    if (!url::isMainFrameSchemeAllowed(url)) {
+        emit navigationBlocked(url);
+        return false;
+    }
+    if (policy_ && !isNavigationAllowed(*policy_, url)) {
+        emit navigationBlocked(url);
+        QTimer::singleShot(0, this, [this, url] { showInternalHtml(blockedPageHtml(url)); });
+        return false;
+    }
+    return true;
+}
+
+} // namespace dmu

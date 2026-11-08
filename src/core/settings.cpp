@@ -1,0 +1,97 @@
+#include "settings.h"
+
+#include "url_utils.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QSettings>
+
+namespace dmu {
+
+namespace {
+QStringList sanitizedHosts(const QStringList &values)
+{
+    QStringList result;
+    for (const QString &value : values) {
+        const QString host = url::normalizeHost(value);
+        if (!host.isEmpty() && !result.contains(host)) result.append(host);
+    }
+    return result;
+}
+} // namespace
+
+Settings loadSettings(const QString &path)
+{
+    Settings defaults;
+    QSettings store(path, QSettings::IniFormat);
+
+    Settings s;
+    s.homepage = store.value("homepage", defaults.homepage).toString();
+    s.searchEngine = store.value("searchEngine", defaults.searchEngine).toString();
+    s.httpsOnly = store.value("httpsOnly", defaults.httpsOnly).toBool();
+    s.httpsExceptions = sanitizedHosts(
+        store.value("httpsExceptions").toStringList());
+    s.sendGpc = store.value("sendGpc", defaults.sendGpc).toBool();
+    s.blockTrackers = store.value("blockTrackers", defaults.blockTrackers).toBool();
+    s.blockThirdPartyCookies = store.value(
+        "blockThirdPartyCookies", defaults.blockThirdPartyCookies).toBool();
+    s.restoreSession = store.value("restoreSession", defaults.restoreSession).toBool();
+    s.askDownloadLocation = store.value(
+        "askDownloadLocation", defaults.askDownloadLocation).toBool();
+    s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
+    s.webglEnabled = store.value("webglEnabled", defaults.webglEnabled).toBool();
+
+    if (!s.homepage.isEmpty() && url::fromUserInput(s.homepage, {}).isEmpty()) {
+        s.homepage.clear();
+    }
+    if (!url::isValidSearchTemplate(s.searchEngine)) {
+        s.searchEngine = defaults.searchEngine;
+    }
+    return s;
+}
+
+bool saveSettings(const QString &path, const Settings &s)
+{
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSettings store(path, QSettings::IniFormat);
+    store.setValue("homepage", s.homepage);
+    store.setValue("searchEngine", s.searchEngine);
+    store.setValue("httpsOnly", s.httpsOnly);
+    store.setValue("httpsExceptions", sanitizedHosts(s.httpsExceptions));
+    store.setValue("sendGpc", s.sendGpc);
+    store.setValue("blockTrackers", s.blockTrackers);
+    store.setValue("blockThirdPartyCookies", s.blockThirdPartyCookies);
+    store.setValue("restoreSession", s.restoreSession);
+    store.setValue("askDownloadLocation", s.askDownloadLocation);
+    store.setValue("clearDataOnExit", s.clearDataOnExit);
+    store.setValue("webglEnabled", s.webglEnabled);
+    store.sync();
+    return store.status() == QSettings::NoError;
+}
+
+Settings applyPolicy(Settings settings, const Policy &policy)
+{
+    if (policy.homepage) settings.homepage = *policy.homepage;
+    if (policy.searchEngine) settings.searchEngine = *policy.searchEngine;
+    if (policy.httpsOnly) {
+        settings.httpsOnly = *policy.httpsOnly;
+        if (settings.httpsOnly) settings.httpsExceptions.clear();
+    }
+    if (policy.clearDataOnExit) settings.clearDataOnExit = *policy.clearDataOnExit;
+    return settings;
+}
+
+Settings withoutPolicyFields(Settings edited, const Settings &user,
+                             const Policy &policy)
+{
+    if (policy.homepage) edited.homepage = user.homepage;
+    if (policy.searchEngine) edited.searchEngine = user.searchEngine;
+    if (policy.httpsOnly) {
+        edited.httpsOnly = user.httpsOnly;
+        edited.httpsExceptions = user.httpsExceptions;
+    }
+    if (policy.clearDataOnExit) edited.clearDataOnExit = user.clearDataOnExit;
+    return edited;
+}
+
+} // namespace dmu

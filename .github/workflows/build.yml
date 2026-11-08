@@ -1,0 +1,78 @@
+name: build-windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tor_version:
+        description: "Версія Tor Browser Expert Bundle для вбудованого Tor (порожньо = без Tor)"
+        default: "15.0.8"
+
+env:
+  QT_VERSION: "6.8.3"
+  TOR_VERSION: ${{ github.event.inputs.tor_version || '15.0.8' }}
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Qt ${{ env.QT_VERSION }} (MSVC 2022 64-bit + WebEngine)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          modules: qtwebengine qtwebchannel qtpositioning
+          cache: true
+
+      - name: MSVC середовище
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Збірка, тести, пакування, інсталятор
+        shell: pwsh
+        run: ./scripts/Build-Windows.ps1 -QtCMakePrefix "$env:QT_ROOT_DIR" -TorBundleVersion "$env:TOR_VERSION" -CreateInstaller
+
+      - name: Інтеграційні тести рушія (не блокують збірку)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QTWEBENGINE_CHROMIUM_FLAGS: --no-sandbox --disable-gpu
+        run: |
+          $t = Get-ChildItem build -Recurse -Filter dmu_integration.exe | Select-Object -First 1
+          if ($t) { & $t.FullName } else { Write-Warning "dmu_integration.exe не знайдено" }
+
+      - name: SHA-256 артефактів
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Tee-Object -FilePath dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DMU-Browser-windows-x64
+          path: |
+            dist/DMU-Browser-Setup-*.exe
+            dist/DMU-Browser-*-portable-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  linux-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y qt6-webengine-dev qt6-base-dev libqt6test6 ninja-build
+      - run: cmake -S . -B build -G Ninja && cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen

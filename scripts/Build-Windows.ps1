@@ -1,0 +1,125 @@
+<#
+.SYNOPSIS
+  Збірка DMU Browser для Windows: компіляція, тести, розгортання Qt, portable ZIP та (за наявності Inno Setup) інсталятор.
+
+.EXAMPLE
+  .\scripts\Build-Windows.ps1 -QtCMakePrefix "C:\Qt\6.8.3\msvc2022_64" -CreateInstaller
+
+  У хмарі (GitHub Actions) запускається автоматично: див. .github/workflows/build.yml
+#>
+[CmdletBinding()]
+param(
+    # Каталог Qt (той, що містить bin\windeployqt.exe). За замовчуванням береться з QT_ROOT_DIR / QTDIR.
+    [string]$QtCMakePrefix = $(if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:QTDIR }),
+    [string]$BuildDirectory = "build",
+    [string]$StageDirectory = "dist",
+    # Версія Tor Browser Expert Bundle для вбудованого Tor (порожньо = без Tor).
+    [string]$TorBundleVersion = "",
+    [switch]$SkipTests,
+    [switch]$CreateInstaller
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+
+function Step([string]$text) { Write-Host "`n=== $text" -ForegroundColor Cyan }
+function Fail([string]$text) { throw $text }
+function Run([scriptblock]$command, [string]$message) {
+    & $command
+    if ($LASTEXITCODE -ne 0) { Fail $message }
+}
+
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+if (-not $QtCMakePrefix -or -not (Test-Path -LiteralPath (Join-Path $QtCMakePrefix "bin\windeployqt.exe"))) {
+    Fail "Не знайдено Qt (bin\windeployqt.exe). Передайте -QtCMakePrefix, напр. C:\Qt\6.8.3\msvc2022_64"
+}
+$QtCMakePrefix = (Resolve-Path $QtCMakePrefix).Path
+$version = (Get-Content -LiteralPath (Join-Path $root "VERSION") -Raw).Trim()
+$env:PATH = "$QtCMakePrefix\bin;$env:PATH"
+
+Step "Конфігурація CMake (DMU $version)"
+Run { cmake -S . -B $BuildDirectory "-DCMAKE_PREFIX_PATH=$QtCMakePrefix" -DCMAKE_BUILD_TYPE=Release } "CMake configure failed."
+
+Step "Компіляція"
+Run { cmake --build $BuildDirectory --config Release --parallel } "Build failed."
+
+if (-not $SkipTests) {
+    Step "Unit-тести"
+    $env:QT_QPA_PLATFORM = "offscreen"
+    Run { ctest --test-dir $BuildDirectory -C Release --output-on-failure } "Unit tests failed."
+    Remove-Item Env:\QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+}
+
+$exe = Get-ChildItem -Path $BuildDirectory -Recurse -Filter "DMU.exe" |
+    Where-Object { $_.FullName -notmatch "CMakeFiles" } | Select-Object -First 1
+if (-not $exe) { Fail "DMU.exe не знайдено у $BuildDirectory" }
+
+Step "Підготовка пакета $StageDirectory\DMU"
+$stage = Join-Path (Join-Path $root $StageDirectory) "DMU"
+if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+New-Item -ItemType Directory -Path $stage | Out-Null
+Copy-Item -LiteralPath $exe.FullName -Destination $stage
+
+# Локальні (app-local) бібліотеки CRT: працює на чистій Windows без vc_redist.
+$crtDir = $null
+if ($env:VCToolsRedistDir) {
+    $crtDir = Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir "x64") -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+}
+
+# Опції --webengine у Qt 6 немає: windeployqt сам визначає WebEngine за залежностями exe.
+$deployArgs = @("--release")
+if (-not $crtDir) {
+    Write-Warning "Каталог VC CRT не знайдено (VCToolsRedistDir): додається vc_redist.x64.exe від windeployqt."
+    $deployArgs += "--compiler-runtime"
+}
+Run { & (Join-Path $QtCMakePrefix "bin\windeployqt.exe") @deployArgs (Join-Path $stage "DMU.exe") } "windeployqt failed."
+if ($crtDir) {
+    Copy-Item -Path (Join-Path $crtDir.FullName "*.dll") -Destination $stage -Force
+}
+
+foreach ($required in @("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll", "Qt6Widgets.dll")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stage $required))) {
+        Fail "У пакеті відсутній $required: розгортання Qt неповне."
+    }
+}
+
+if (-not (Test-Path -LiteralPath (Join-Path $stage "translations\qtwebengine_locales"))) {
+    Write-Warning "Немає translations\qtwebengine_locales: інтерфейс рушія може бути неповним."
+}
+
+New-Item -ItemType Directory -Path (Join-Path $stage "docs") -Force | Out-Null
+Copy-Item "docs\policy.example.json" (Join-Path $stage "docs")
+Copy-Item "README.md", "LICENSE.txt", "CHANGELOG.md", "THIRD-PARTY-NOTICES.txt" $stage
+
+if ($TorBundleVersion) {
+    Step "Вбудований Tor ($TorBundleVersion)"
+    try {
+        & (Join-Path $PSScriptRoot "Fetch-TorBundle.ps1") -Version $TorBundleVersion -Destination (Join-Path $stage "tor")
+    } catch {
+        Write-Warning "Tor не додано: $($_.Exception.Message)"
+    }
+}
+
+Step "Portable ZIP"
+$zip = Join-Path (Join-Path $root $StageDirectory) "DMU-Browser-$version-portable-x64.zip"
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+Write-Host "Створено: $zip"
+
+if ($CreateInstaller) {
+    Step "Інсталятор Inno Setup"
+    $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+    if (-not $iscc) {
+        $candidate = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        $iscc = $candidate
+    }
+    if (-not $iscc) { Fail "Inno Setup 6 (ISCC.exe) не знайдено." }
+    Run { & $iscc "/DAppVersion=$version" "/DSourceDir=$stage" "/O$(Join-Path $root $StageDirectory)" (Join-Path $root "installer\DMU.iss") } "Inno Setup failed."
+}
+
+Step "Готово"
+Get-ChildItem (Join-Path $root $StageDirectory) -File | ForEach-Object { Write-Host (" {0}  ({1:N1} МБ)" -f $_.Name, ($_.Length / 1MB)) }

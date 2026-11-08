@@ -1,0 +1,153 @@
+#include "settings_dialog.h"
+
+#include "core/url_utils.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QVBoxLayout>
+
+namespace dmu {
+
+namespace {
+struct Engine { const char *name; const char *templateUrl; };
+constexpr Engine Engines[] = {
+    {"DuckDuckGo", "https://duckduckgo.com/?q={query}"},
+    {"Startpage", "https://www.startpage.com/do/search?q={query}"},
+    {"Brave Search", "https://search.brave.com/search?q={query}"},
+    {"Google", "https://www.google.com/search?q={query}"},
+    {"Bing", "https://www.bing.com/search?q={query}"},
+};
+constexpr int CustomIndex = static_cast<int>(std::size(Engines));
+
+int engineIndexFor(const QString &templateUrl)
+{
+    for (int i = 0; i < CustomIndex; ++i) {
+        if (templateUrl == QLatin1String(Engines[i].templateUrl)) return i;
+    }
+    return CustomIndex;
+}
+} // namespace
+
+SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
+                               QWidget *parent)
+    : QDialog(parent), original_(current)
+{
+    setWindowTitle(QStringLiteral("Налаштування DMU"));
+    resize(560, 0);
+
+    auto *layout = new QVBoxLayout(this);
+    auto *form = new QFormLayout;
+
+    homepage_ = new QLineEdit(current.homepage, this);
+    homepage_->setPlaceholderText(QStringLiteral("порожньо — стартова сторінка DMU"));
+    form->addRow(QStringLiteral("Домашня сторінка"), homepage_);
+
+    searchEngine_ = new QComboBox(this);
+    for (const Engine &engine : Engines) searchEngine_->addItem(QString::fromLatin1(engine.name));
+    searchEngine_->addItem(QStringLiteral("Інший…"));
+    searchEngine_->setCurrentIndex(engineIndexFor(current.searchEngine));
+    customSearch_ = new QLineEdit(current.searchEngine, this);
+    customSearch_->setPlaceholderText(QStringLiteral("https://example.com/?q={query}"));
+    customSearch_->setEnabled(searchEngine_->currentIndex() == CustomIndex);
+    form->addRow(QStringLiteral("Пошукова система"), searchEngine_);
+    form->addRow(QString(), customSearch_);
+    connect(searchEngine_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        customSearch_->setEnabled(index == CustomIndex);
+        if (index < CustomIndex) customSearch_->setText(QString::fromLatin1(Engines[index].templateUrl));
+    });
+
+    const auto check = [this](const QString &text, bool value) {
+        auto *box = new QCheckBox(text, this);
+        box->setChecked(value);
+        return box;
+    };
+    httpsOnly_ = check(QStringLiteral("Лише HTTPS (автоматично оновлювати http → https)"), current.httpsOnly);
+    httpsExceptions_ = new QLineEdit(current.httpsExceptions.join(QStringLiteral(", ")), this);
+    httpsExceptions_->setPlaceholderText(QStringLiteral("винятки для HTTP: intranet.corp, device.lan"));
+    sendGpc_ = check(QStringLiteral("Надсилати Global Privacy Control та Do-Not-Track"), current.sendGpc);
+    blockTrackers_ = check(QStringLiteral("Блокувати трекери та рекламні домени"), current.blockTrackers);
+    blockThirdPartyCookies_ = check(QStringLiteral("Блокувати сторонні cookies"), current.blockThirdPartyCookies);
+    restoreSession_ = check(QStringLiteral("Відновлювати вкладки при запуску"), current.restoreSession);
+    askDownload_ = check(QStringLiteral("Питати, куди зберігати файли"), current.askDownloadLocation);
+    clearOnExit_ = check(QStringLiteral("Очищати cookies і кеш при виході"), current.clearDataOnExit);
+    webgl_ = check(QStringLiteral("WebGL (вимкніть для менш унікального відбитка)"), current.webglEnabled);
+
+    for (auto *box : {httpsOnly_, sendGpc_, blockTrackers_, blockThirdPartyCookies_,
+                      restoreSession_, askDownload_, clearOnExit_, webgl_}) {
+        form->addRow(box);
+        if (box == httpsOnly_) form->addRow(httpsExceptions_);
+    }
+    layout->addLayout(form);
+
+    // Policy-locked values are shown but cannot be changed.
+    const auto lock = [](QWidget *widget) {
+        widget->setEnabled(false);
+        widget->setToolTip(QStringLiteral("Керується політикою організації"));
+    };
+    if (policy.homepage) lock(homepage_);
+    if (policy.searchEngine) { lock(searchEngine_); lock(customSearch_); }
+    if (policy.httpsOnly) { lock(httpsOnly_); lock(httpsExceptions_); }
+    if (policy.clearDataOnExit) lock(clearOnExit_);
+    if (!policy.allowDownloads) lock(askDownload_);
+    if (!policy.allowHistory) lock(restoreSession_);
+
+    auto *clearNow = new QPushButton(QStringLiteral("Очистити дані перегляду зараз…"), this);
+    layout->addWidget(clearNow);
+    connect(clearNow, &QPushButton::clicked, this, [this] {
+        const auto answer = QMessageBox::question(
+            this, windowTitle(),
+            QStringLiteral("Видалити cookies, кеш та історію?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer == QMessageBox::Yes) emit clearBrowsingDataRequested();
+    });
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+}
+
+void SettingsDialog::accept()
+{
+    const QString engine = customSearch_->text().trimmed();
+    if (!url::isValidSearchTemplate(engine)) {
+        QMessageBox::warning(this, windowTitle(), QStringLiteral(
+            "Пошуковий URL має бути https і містити {query}."));
+        return;
+    }
+    const QString home = homepage_->text().trimmed();
+    if (!home.isEmpty() && url::fromUserInput(home, engine).host().isEmpty()) {
+        QMessageBox::warning(this, windowTitle(), QStringLiteral("Некоректна домашня сторінка."));
+        return;
+    }
+    QDialog::accept();
+}
+
+Settings SettingsDialog::result() const
+{
+    Settings s = original_;
+    // Normalise to a fully-qualified URL so the stored value is unambiguous.
+    const QString home = homepage_->text().trimmed();
+    s.homepage = home.isEmpty() ? QString()
+        : url::fromUserInput(home, customSearch_->text()).toString();
+    s.searchEngine = customSearch_->text().trimmed();
+    s.httpsOnly = httpsOnly_->isChecked();
+    s.httpsExceptions = httpsExceptions_->text().split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts);
+    s.sendGpc = sendGpc_->isChecked();
+    s.blockTrackers = blockTrackers_->isChecked();
+    s.blockThirdPartyCookies = blockThirdPartyCookies_->isChecked();
+    s.restoreSession = restoreSession_->isChecked();
+    s.askDownloadLocation = askDownload_->isChecked();
+    s.clearDataOnExit = clearOnExit_->isChecked();
+    s.webglEnabled = webgl_->isChecked();
+    return s;
+}
+
+} // namespace dmu

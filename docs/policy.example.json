@@ -1,0 +1,15 @@
+{
+  "homepage": "https://intranet.example.com",
+  "searchEngine": "https://duckduckgo.com/?q={query}",
+  "httpsOnly": true,
+  "clearDataOnExit": false,
+  "allowTor": false,
+  "allowPrivateWindow": true,
+  "allowDevTools": false,
+  "allowPasswordVault": false,
+  "allowDownloads": true,
+  "allowFilterImport": false,
+  "allowHistory": true,
+  "blockedDomains": ["facebook.com", "tiktok.com"],
+  "allowOnlyDomains": []
+}
