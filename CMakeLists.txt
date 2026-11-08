@@ -33,11 +33,13 @@ target_link_libraries(dmu_core PUBLIC Qt6::Core Qt6::Network Qt6::WebEngineCore)
 set(DMU_PLATFORM_SOURCES resources/resources.qrc)
 if(WIN32)
     set(DMU_RC_VERSION "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
+    # Використовуємо @ONLY, щоб CMake замінив ${CMAKE_CURRENT_SOURCE_DIR} 
+    # на реальний абсолютний шлях під час конфігурації проєкту
     configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/resources/dmu.rc.in
-    ${CMAKE_CURRENT_BINARY_DIR}/dmu.rc
-    @ONLY
-)
+        ${CMAKE_CURRENT_SOURCE_DIR}/resources/dmu.rc.in
+        ${CMAKE_CURRENT_BINARY_DIR}/dmu.rc
+        @ONLY
+    )
     list(APPEND DMU_PLATFORM_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/dmu.rc)
 endif()
 
