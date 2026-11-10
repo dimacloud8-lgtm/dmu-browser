@@ -14,4 +14,8 @@ QString uniqueFilePath(const QString &directory, const QString &fileName);
 // Executable / script types that require explicit confirmation to download.
 bool isDangerousFileName(const QString &fileName);
 
+// Portable mode: when "portable.flag" lies next to the executable, all data is
+// kept in "<app dir>/data" instead of the user profile.
+QString resolveDataRoot(const QString &applicationDir, const QString &standardRoot);
+
 } // namespace dmu

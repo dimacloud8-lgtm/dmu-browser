@@ -58,6 +58,8 @@ signals:
     void pageVisited(const QUrl &url, const QString &title);
     void statusMessage(const QString &text);
     void fullScreenToggled(bool on);
+    void zoomChanged(double factor);
+    void httpsLoadFailed(const QUrl &url);
 
 private:
     void buildFindBar(QWidget *container);

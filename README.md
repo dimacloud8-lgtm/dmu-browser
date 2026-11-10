@@ -21,6 +21,9 @@
 ## Аргументи
 `--profile=<name>` (A–Z a–z 0–9 `_` `-`, ≤32), `--private`, `--tor`, `--tor-socks=host:port`, `<http(s) URL>`. Один процес на профіль.
 
+## Запуск без компіляції
+Готові збірки з'являються у GitHub Releases після хмарної збірки (див. BUILD-CLOUD.md): portable-архів запускається подвійним кліком `Start-DMU.cmd`, дані лежать у `data\` поруч.
+
 ## Збірка без встановлення програм на вашому ПК
 Компілятор і Qt на вашому комп'ютері не потрібні: збірку виконує безкоштовний хмарний сервер GitHub Actions (Windows Server 2022 із Visual Studio 2022, Qt 6.8.3 MSVC 2022 64-bit + WebEngine/WebChannel/Positioning, CMake, Inno Setup 6 — усе ставиться автоматично). Покрокова інструкція: **BUILD-CLOUD.md**. Результат — готовий інсталятор `DMU-Browser-Setup-<версія>-x64.exe` та portable-архів.
 
@@ -31,10 +34,10 @@ Qt 6.4+ (Widgets, WebEngineWidgets, Network, Test), CMake 3.21+, MSVC 2022 / GCC
 # з вбудованим Tor:  ... -TorBundleVersion 15.0.8
 ```
 Скрипт: CMake → збірка → unit-тести → windeployqt → app-local CRT → `dist\DMU` → portable ZIP → інсталятор.
-Тести: `ctest --test-dir build -C Release` (45 unit-тестів), `dmu_integration` (рушій Chromium; у контейнері потрібен `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox`).
+Тести: `ctest --test-dir build -C Release` (47 unit-тестів), `dmu_integration` (рушій Chromium; у контейнері потрібен `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox`).
 
 ## Перевірено / не перевірено
-Перевірено (Linux, Qt 6.4.2, offscreen): збірка без попереджень, 45 unit-тестів, інтеграційні тести, запуск, передача URL між екземплярами, запуск/зупинка підставного tor. DPAPI-код перевірено лише синтаксично (mingw). **Не перевірено** (немає Windows у середовищі розробки): збірка на Windows/MSVC і Qt 6.8 (гілка `QWebEnginePermission`), скрипти PowerShell, інсталятор Inno Setup, завантаження Tor Expert Bundle, фактична робота vault/DPAPI, відсутність витоків Tor (потрібні незалежні DNS/IP/WebRTC-тести). Перший запуск CI покаже реальні помилки (лог у вкладці Actions).
+Перевірено (Linux, Qt 6.4.2, offscreen): збірка без попереджень, 47 unit-тестів, інтеграційні тести, запуск, передача URL між екземплярами, запуск/зупинка підставного tor. DPAPI-код перевірено лише синтаксично (mingw). **Не перевірено** (немає Windows у середовищі розробки): збірка на Windows/MSVC і Qt 6.8 (імена API гілки `QWebEnginePermission` та `PersistentPermissionsPolicy` звірено з Qt 6.8.3 через PySide6, але не скомпільовано), скрипти PowerShell, інсталятор Inno Setup, завантаження Tor Expert Bundle, фактична робота vault/DPAPI, відсутність витоків Tor (потрібні незалежні DNS/IP/WebRTC-тести). Перший запуск CI покаже реальні помилки (лог у вкладці Actions).
 
 ## Обмеження
 - Не Tor Browser: немає захисту від fingerprinting рівня Tor Browser, маршрутизації по ланцюгах і circuit isolation. Для високої анонімності використовуйте офіційний Tor Browser.

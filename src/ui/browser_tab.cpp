@@ -72,6 +72,7 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
         emit loadStateChanged(false);
         emit navigationStateChanged();
         if (ok && !isInternal()) emit pageVisited(url(), title());
+        if (!ok && !isInternal() && url().scheme() == QLatin1String("https")) emit httpsLoadFailed(url());
     });
 
     connect(page_, &QWebEnginePage::fullScreenRequested, this,
@@ -163,9 +164,14 @@ void BrowserTab::zoomBy(double delta)
 {
     view_->setZoomFactor(std::clamp(view_->zoomFactor() + delta, MinimumZoom, MaximumZoom));
     emit statusMessage(QStringLiteral("Масштаб: %1%").arg(qRound(view_->zoomFactor() * 100)));
+    emit zoomChanged(view_->zoomFactor());
 }
 
-void BrowserTab::resetZoom() { view_->setZoomFactor(1.0); }
+void BrowserTab::resetZoom()
+{
+    view_->setZoomFactor(1.0);
+    emit zoomChanged(1.0);
+}
 
 void BrowserTab::toggleDevTools()
 {

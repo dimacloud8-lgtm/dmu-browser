@@ -4,6 +4,7 @@
 #include "core/json_io.h"
 #include "core/url_utils.h"
 #include "data/url_record_store.h"
+#include "data/zoom_store.h"
 #include "net/download_manager.h"
 #include "net/filter_interceptor.h"
 #include "net/tor_manager.h"
@@ -18,7 +19,9 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QClipboard>
 #include <QCloseEvent>
+#include <QGuiApplication>
 #include <QCompleter>
 #include <QIcon>
 #include <QCoreApplication>
@@ -30,6 +33,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPointer>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
@@ -109,6 +113,8 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     history_ = new UrlRecordStore(
         recordHistory_ ? persistentRoot + "/history.json" : QString(), 5000, this);
 
+    zoom_ = new ZoomStore(persistentRoot.isEmpty() ? QString() : persistentRoot + "/zoom.json");
+
     setupProfile();
     setupToolbar();
     setupActions();
@@ -122,6 +128,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         scheduleSessionSave();
     });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &BrowserWindow::closeTab);
+    connect(tabs_, &TabWidget::tabContextMenuRequested, this, &BrowserWindow::showTabMenu);
     {
         auto *newTab = new QToolButton(tabs_);
         newTab->setText(QStringLiteral("+"));
@@ -147,7 +154,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     if (options_.tor) checkTorProxy();
 }
 
-BrowserWindow::~BrowserWindow() = default;
+BrowserWindow::~BrowserWindow() { delete zoom_; }
 
 void BrowserWindow::openExternalUrls(const QList<QUrl> &urls)
 {
@@ -201,7 +208,7 @@ void BrowserWindow::setupProfile()
 void BrowserWindow::applySettings()
 {
     filter_->setOptions({settings_.httpsOnly, settings_.sendGpc, settings_.blockTrackers},
-                        settings_.httpsExceptions);
+                        settings_.httpsExceptions + sessionHttpHosts_);
     *blockThirdPartyCookies_ = settings_.blockThirdPartyCookies;
     applyProfileSettings(profile_->settings(), options_.tor, settings_.webglEnabled);
     downloads_->setConfig({policy_.allowDownloads, settings_.askDownloadLocation});
@@ -315,6 +322,9 @@ void BrowserWindow::setupActions()
     add(createAction("Зменшити", QKeySequence(Qt::CTRL | Qt::Key_Minus), tab([](BrowserTab *t) { t->zoomBy(-ZoomStep); })));
     add(createAction("Масштаб 100%", QKeySequence(Qt::CTRL | Qt::Key_0), tab([](BrowserTab *t) { t->resetZoom(); })));
     add(createAction("Друк у PDF…", QKeySequence(Qt::CTRL | Qt::Key_P), [this] { printCurrent(); }));
+    add(createAction("Зберегти сторінку…", QKeySequence::Save, tab([](BrowserTab *t) {
+        if (!t->isInternal()) t->page()->triggerAction(QWebEnginePage::SavePage);
+    })));
     add(createAction("Повний екран", QKeySequence(Qt::Key_F11), [this] { toggleFullScreen(!isFullScreen()); }));
     auto *devTools = add(createAction("Інструменти розробника",
         QKeySequence(Qt::Key_F12), tab([](BrowserTab *t) { t->toggleDevTools(); })));
@@ -434,7 +444,16 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (recordHistory_ && !tab->isInternal()) history_->updateTitle(tab->url(), title);
         if (tab == currentTab()) updateWindowTitle();
     });
+    connect(tab, &BrowserTab::httpsLoadFailed, this,
+            [this, tab](const QUrl &failed) { offerHttpFallback(tab, failed); });
+    connect(tab, &BrowserTab::zoomChanged, this, [this, tab](double factor) {
+        if (!tab->isInternal()) zoom_->setZoom(tab->url().host(), factor);
+    });
     connect(tab, &BrowserTab::urlChanged, this, [this, tab](const QUrl &) {
+        if (!tab->isInternal()) {
+            const double stored = zoom_->zoomFor(tab->url().host());
+            if (qAbs(tab->view()->zoomFactor() - stored) > 0.001) tab->view()->setZoomFactor(stored);
+        }
         if (tab == currentTab()) {
             updateAddress();
             updateBookmarkButton();
@@ -478,6 +497,63 @@ void BrowserWindow::closeTab(int index)
     tabs_->removeTab(index);
     tab->deleteLater();  // destroys the page, stopping scripts and media
     scheduleSessionSave();
+}
+
+void BrowserWindow::offerHttpFallback(BrowserTab *tab, const QUrl &failed)
+{
+    // Enterprise policy that forces HTTPS-only cannot be bypassed by the user.
+    if (!settings_.httpsOnly || policy_.httpsOnly.has_value()) return;
+    const QString host = failed.host().toLower();
+    if (host.isEmpty() || httpAskedHosts_.contains(host)) return;
+    httpAskedHosts_.append(host);
+
+    auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("Лише HTTPS"),
+        QStringLiteral("Не вдалося відкрити %1 через HTTPS (сайт може не підтримувати "
+                       "шифрування або немає з'єднання).\n\nВідкрити через незахищений HTTP "
+                       "лише для цього сеансу?").arg(host.toHtmlEscaped()),
+        QMessageBox::Yes | QMessageBox::No, this);
+    box->setDefaultButton(QMessageBox::No);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    QPointer<BrowserTab> guard(tab);
+    connect(box, &QMessageBox::finished, this, [this, guard, failed, host](int result) {
+        if (result != QMessageBox::Yes || !guard) return;
+        sessionHttpHosts_.append(host);
+        applySettings();
+        QUrl insecure = failed;
+        insecure.setScheme(QStringLiteral("http"));
+        guard->view()->load(insecure);
+    });
+    box->open();
+}
+
+void BrowserWindow::showTabMenu(int index, const QPoint &globalPos)
+{
+    BrowserTab *tab = tabAt(index);
+    if (!tab) return;
+
+    QMenu menu(this);
+    menu.addAction(QStringLiteral("Оновити"), this, [tab] { tab->view()->reload(); });
+    menu.addAction(QStringLiteral("Дублювати"), this, [this, tab] {
+        if (!tab->isInternal()) openTab(tab->url());
+    })->setEnabled(!tab->isInternal());
+    QAction *mute = menu.addAction(QStringLiteral("Вимкнути звук"));
+    mute->setCheckable(true);
+    mute->setChecked(tab->page()->isAudioMuted());
+    connect(mute, &QAction::toggled, tab, [tab](bool on) { tab->page()->setAudioMuted(on); });
+    menu.addAction(QStringLiteral("Копіювати адресу"), this, [tab] {
+        QGuiApplication::clipboard()->setText(tab->url().toString(QUrl::FullyEncoded));
+    })->setEnabled(!tab->isInternal());
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("Закрити"), this, [this, tab] { closeTab(tabs_->indexOf(tab)); });
+    menu.addAction(QStringLiteral("Закрити інші"), this, [this, tab] {
+        for (int i = tabs_->count() - 1; i >= 0; --i) {
+            if (tabAt(i) != tab) closeTab(i);
+        }
+    })->setEnabled(tabs_->count() > 1);
+    menu.addAction(QStringLiteral("Закрити праворуч"), this, [this, tab] {
+        for (int i = tabs_->count() - 1; i > tabs_->indexOf(tab); --i) closeTab(i);
+    })->setEnabled(index < tabs_->count() - 1);
+    menu.exec(globalPos);
 }
 
 void BrowserWindow::reopenClosedTab()

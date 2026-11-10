@@ -73,4 +73,12 @@ bool isDangerousFileName(const QString &fileName)
     return extensions.contains(QFileInfo(fileName).suffix().toLower());
 }
 
+QString resolveDataRoot(const QString &applicationDir, const QString &standardRoot)
+{
+    if (QFileInfo::exists(applicationDir + QStringLiteral("/portable.flag"))) {
+        return applicationDir + QStringLiteral("/data");
+    }
+    return standardRoot;
+}
+
 } // namespace dmu

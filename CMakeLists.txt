@@ -21,6 +21,7 @@ set(DMU_CORE_SOURCES
     src/core/settings.cpp
     src/core/url_utils.cpp
     src/data/url_record_store.cpp
+    src/data/zoom_store.cpp
     src/net/filter_interceptor.cpp
     src/net/tor_manager.cpp
 )

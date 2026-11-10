@@ -1,4 +1,5 @@
 #include "core/app_info.h"
+#include "core/file_utils.h"
 #include "core/instance_channel.h"
 #include "core/launch_options.h"
 #include "core/policy.h"
@@ -76,8 +77,9 @@ int main(int argc, char *argv[])
                              options.warnings.join(QLatin1Char('\n')));
     }
 
-    const QString dataRoot =
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString dataRoot = dmu::resolveDataRoot(
+        QCoreApplication::applicationDirPath(),
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
 
     // One process per persistent profile: Chromium storage is not shareable.
     QLockFile profileLock(dataRoot + QStringLiteral("/profiles/") + options.profile

@@ -34,6 +34,7 @@ class PermissionPrompter;
 class TabWidget;
 class TorManager;
 class UrlRecordStore;
+class ZoomStore;
 
 // Composition root: owns the profile and shared services, and wires tabs,
 // toolbar, menus and dialogs together.
@@ -67,6 +68,8 @@ private:
                         bool showStartPage = true);
     void closeTab(int index);
     void reopenClosedTab();
+    void showTabMenu(int index, const QPoint &globalPos);
+    void offerHttpFallback(BrowserTab *tab, const QUrl &failed);
     void selectTabOffset(int offset);
     BrowserTab *currentTab() const;
     BrowserTab *tabAt(int index) const;
@@ -120,6 +123,9 @@ private:
     PermissionPrompter *prompter_{};
     UrlRecordStore *bookmarks_{};
     UrlRecordStore *history_{};
+    ZoomStore *zoom_{};
+    QStringList sessionHttpHosts_;   // HTTP allowed for this session only, never saved
+    QStringList httpAskedHosts_;
     PasswordVault *vault_{};
     DownloadsDialog *downloadsDialog_{};
     std::shared_ptr<std::atomic<bool>> blockThirdPartyCookies_;

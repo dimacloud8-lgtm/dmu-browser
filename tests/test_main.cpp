@@ -6,6 +6,7 @@
 #include "core/settings.h"
 #include "core/url_utils.h"
 #include "data/url_record_store.h"
+#include "data/zoom_store.h"
 #include "net/filter_interceptor.h"
 #include "net/tor_manager.h"
 #include "ui/start_page.h"
@@ -438,6 +439,43 @@ private slots:
         QVERIFY(failed.first().first().toString().contains("boom"));
     }
 #endif
+
+    // ---- per-site zoom
+    void zoomStorePersistsAndClamps()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("zoom.json");
+        {
+            ZoomStore store(path);
+            QCOMPARE(store.zoomFor("example.com"), 1.0);
+            store.setZoom("Example.COM", 1.5);
+            store.setZoom("big.example", 99.0);
+            store.setZoom("small.example", 0.0);
+        }
+        ZoomStore reloaded(path);
+        QCOMPARE(reloaded.zoomFor("example.com"), 1.5);
+        QCOMPARE(reloaded.zoomFor("big.example"), ZoomStore::MaximumZoom);
+        QCOMPARE(reloaded.zoomFor("small.example"), ZoomStore::MinimumZoom);
+        reloaded.setZoom("example.com", 1.0);  // back to default forgets the host
+        QCOMPARE(ZoomStore(path).zoomFor("example.com"), 1.0);
+    }
+    void zoomStoreInMemoryWritesNothing()
+    {
+        ZoomStore store{QString()};
+        store.setZoom("a.example", 2.0);
+        QCOMPARE(store.zoomFor("a.example"), 2.0);
+        QCOMPARE(store.size(), qsizetype(1));
+    }
+
+    void portableDataRoot()
+    {
+        QTemporaryDir dir;
+        QCOMPARE(resolveDataRoot(dir.path(), "/std"), QString("/std"));
+        QFile flag(dir.filePath("portable.flag"));
+        QVERIFY(flag.open(QIODevice::WriteOnly));
+        flag.close();
+        QCOMPARE(resolveDataRoot(dir.path(), "/std"), dir.path() + "/data");
+    }
 
 };
 

@@ -11,3 +11,12 @@
 Вбудований Tor: за замовчуванням завантажується Tor Expert Bundle 15.0.8 (змінюється в `workflow_dispatch → tor_version`). Якщо завантаження не вдалося, збірка триває без Tor (режим `--tor` тоді потребує зовнішнього Tor на `127.0.0.1:9050`).
 
 Примітки: Qt WebEngine поширюється за LGPLv3 (див. THIRD-PARTY-NOTICES.txt). Для комерційного розповсюдження підпишіть інсталятор сертифікатом підпису коду, інакше SmartScreen показуватиме попередження.
+
+
+cd D:\PROJECT2025\DMU_Browser\DMU-Browser-v0.9.0-source\DMU-Browser-v0.9.0
+git init
+git add .
+git commit -m "Initial commit - DMU Browser v0.9.0"
+git branch -M main
+git remote add origin https://github.com/dimacloud8-lgtm/dmu-browser.git
+git push -u origin main

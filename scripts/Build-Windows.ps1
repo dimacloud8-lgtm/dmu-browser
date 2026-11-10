@@ -103,10 +103,25 @@ if ($TorBundleVersion) {
     }
 }
 
+# Запускачі без інсталяції (працюють і з інсталятором, і з portable-архівом).
+$launchers = [ordered]@{
+    "Start-DMU.cmd"         = ""
+    "Start-DMU-Private.cmd" = " --private"
+    "Start-DMU-Tor.cmd"     = " --tor"
+}
+foreach ($name in $launchers.Keys) {
+    $line = '@echo off' + "`r`n" + 'start "" "%~dp0DMU.exe"' + $launchers[$name] + ' %*' + "`r`n"
+    [IO.File]::WriteAllText((Join-Path $stage $name), $line, [Text.Encoding]::ASCII)
+}
+
 Step "Portable ZIP"
 $zip = Join-Path (Join-Path $root $StageDirectory) "DMU-Browser-$version-portable-x64.zip"
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+# portable.flag: дані зберігаються в папці data поруч із DMU.exe, а не в профілі Windows.
+$flag = Join-Path $stage "portable.flag"
+Set-Content -LiteralPath $flag -Value "DMU portable mode" -Encoding ASCII
 Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+Remove-Item -LiteralPath $flag -Force
 Write-Host "Створено: $zip"
 
 if ($CreateInstaller) {
