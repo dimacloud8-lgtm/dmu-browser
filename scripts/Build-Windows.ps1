@@ -71,7 +71,9 @@ if ($env:VCToolsRedistDir) {
 
 # Опції --webengine у Qt 6 немає: windeployqt сам визначає WebEngine за залежностями exe.
 $deployArgs = @("--release")
-if (-not $crtDir) {
+if ($crtDir) {
+    $deployArgs += "--no-compiler-runtime"   # інакше windeployqt додає зайвий vc_redist.x64.exe
+} else {
     Write-Warning "Каталог VC CRT не знайдено (VCToolsRedistDir): додається vc_redist.x64.exe від windeployqt."
     $deployArgs += "--compiler-runtime"
 }
@@ -79,6 +81,8 @@ Run { & (Join-Path $QtCMakePrefix "bin\windeployqt.exe") @deployArgs (Join-Path 
 if ($crtDir) {
     Copy-Item -Path (Join-Path $crtDir.FullName "*.dll") -Destination $stage -Force
 }
+# Налагоджувальні QML-плагіни користувачам не потрібні.
+Remove-Item -LiteralPath (Join-Path $stage "qmltooling") -Recurse -Force -ErrorAction SilentlyContinue
 
 foreach ($required in @("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll", "Qt6Widgets.dll")) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $required))) {

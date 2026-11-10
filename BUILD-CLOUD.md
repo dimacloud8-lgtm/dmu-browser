@@ -12,15 +12,13 @@
 
 Примітки: Qt WebEngine поширюється за LGPLv3 (див. THIRD-PARTY-NOTICES.txt). Для комерційного розповсюдження підпишіть інсталятор сертифікатом підпису коду, інакше SmartScreen показуватиме попередження.
 
+## Запуск без компіляції
+Після кроку 3 збірка сама публікує **Release** (розділ Releases праворуч на сторінці репозиторію): там лежать `DMU-Browser-Setup-…exe`, `DMU-Browser-…-portable-x64.zip` і `SHA256SUMS.txt`.
 
-cd D:\PROJECT2025\DMU_Browser\DMU-Browser-v0.9.0-source\DMU-Browser-v0.9.0
-git init
-git add .
-git commit -m "Initial commit - DMU Browser v0.9.0"
-git branch -M main
-git remote add origin https://github.com/dimacloud8-lgtm/dmu-browser.git
-git push -u origin main
+- **Portable (без інсталяції):** завантажте zip → розпакуйте будь-куди → запустіть `Start-DMU.cmd` (або `Start-DMU-Private.cmd`, `Start-DMU-Tor.cmd`). Дані зберігаються у папці `data` поруч — можна носити на флешці.
+- **Автозавантаження останньої версії:** `powershell -ExecutionPolicy Bypass -File scripts\Get-DMU.ps1 -Repo ваш-логін/dmu-browser` — скачує, перевіряє SHA-256, розпаковує в `%LOCALAPPDATA%\DMU-Portable` і запускає; повторний запуск оновлює програму, не чіпаючи даних.
+- Для `Get-DMU.ps1` репозиторій має бути **публічним** (інакше Release не завантажити без токена). Приватний репозиторій: беріть файли вручну з Actions → Artifacts.
+- Release з'являється після push у гілку `main`/`master`; Windows SmartScreen для непідписаного exe покаже попередження («Докладніше → Виконати в будь-якому разі»).
 
-
-git pull origin main --rebase
-git push -u origin main
+## Якщо Actions пише «Artifact storage quota has been hit»
+Це ліміт безкоштовного сховища артефактів, а не помилка коду. Файли все одно потрапляють у **Releases** (вони квоту не витрачають). Щоб звільнити квоту: Settings → Actions → видаліть старі запуски/артефакти; квота перераховується кожні 6–12 годин.

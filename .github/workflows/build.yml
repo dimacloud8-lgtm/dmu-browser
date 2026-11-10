@@ -61,29 +61,15 @@ jobs:
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
           } | Tee-Object -FilePath dist/SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DMU-Browser-windows-x64
-          path: |
-            dist/DMU-Browser-Setup-*.exe
-            dist/DMU-Browser-*-portable-x64.zip
-            dist/SHA256SUMS.txt
-          if-no-files-found: error
-
-  release:
-    needs: windows
-    if: github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == 'master')
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: DMU-Browser-windows-x64
-          path: dist
+      # Release не витрачає квоту артефактів, тому публікується першим.
       - name: Версія
         id: ver
-        run: echo "value=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
-      - uses: softprops/action-gh-release@v2
+        shell: pwsh
+        run: '"value=$((Get-Content VERSION -Raw).Trim())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8'
+
+      - name: GitHub Release
+        if: github.event_name == 'push' && (github.ref_name == 'main' || github.ref_name == 'master')
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.value }}-build.${{ github.run_number }}
           name: DMU Browser ${{ steps.ver.outputs.value }} (збірка ${{ github.run_number }})
@@ -92,6 +78,17 @@ jobs:
             dist/DMU-Browser-Setup-*.exe
             dist/DMU-Browser-*-portable-x64.zip
             dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          retention-days: 3
+          name: DMU-Browser-windows-x64
+          path: |
+            dist/DMU-Browser-Setup-*.exe
+            dist/DMU-Browser-*-portable-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
 
   linux-check:
     runs-on: ubuntu-24.04
