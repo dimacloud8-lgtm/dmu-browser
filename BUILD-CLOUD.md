@@ -20,3 +20,7 @@ git commit -m "Initial commit - DMU Browser v0.9.0"
 git branch -M main
 git remote add origin https://github.com/dimacloud8-lgtm/dmu-browser.git
 git push -u origin main
+
+
+git pull origin main --rebase
+git push -u origin main
