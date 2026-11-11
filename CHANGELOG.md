@@ -1,3 +1,10 @@
+# Зміни v0.10.1
+
+## Виправлення
+- Усі `scripts/*.ps1` збережено як UTF-8 **з BOM** і CRLF: без BOM Windows PowerShell 5.1 читав їх як ANSI, і кирилиця (повідомлення, шляхи) спотворювалась — файли вважались пошкодженими. Синтаксис перевірено у PowerShell 7.
+- Розпакування `.zip` розширень у Windows тепер використовує `System32\tar.exe` (bsdtar), бо GNU tar із Git у PATH не читає zip; це ламало unit-тест на сервері збірки.
+- Тести пишуть звіти у `build/test-results/*.txt`; `Build-Windows.ps1` показує їх при збої (на Windows CTest не передавав вивід QTest). Скрипт зберігає/відновлює `QT_QPA_PLATFORM`, ctest викликається з `--verbose --no-tests=error`.
+
 # Зміни v0.10.0
 Автор: Мартинів Д. · Україна, Львів · 2026 · DMM_Studio Pro
 

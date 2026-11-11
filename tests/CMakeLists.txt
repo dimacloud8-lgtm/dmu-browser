@@ -4,7 +4,9 @@ add_executable(dmu_tests
 )
 target_link_libraries(dmu_tests PRIVATE dmu_core Qt6::Test)
 target_include_directories(dmu_tests PRIVATE ../src)
-add_test(NAME dmu_tests COMMAND dmu_tests)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-results)
+# Report files (-o) so failures stay readable where CTest swallows QTest's stdout (Windows CI).
+add_test(NAME dmu_tests COMMAND dmu_tests -o ${CMAKE_BINARY_DIR}/test-results/dmu_tests.txt,txt -o -,txt)
 set_tests_properties(dmu_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Browser-engine integration tests (need a Chromium-capable environment;
@@ -19,5 +21,5 @@ target_include_directories(dmu_integration PRIVATE ../src)
 add_executable(dmu_ui_tests ui/test_ui.cpp ../src/ui/library_dialog.cpp)
 target_link_libraries(dmu_ui_tests PRIVATE dmu_core Qt6::Test Qt6::Widgets)
 target_include_directories(dmu_ui_tests PRIVATE ../src)
-add_test(NAME dmu_ui_tests COMMAND dmu_ui_tests)
+add_test(NAME dmu_ui_tests COMMAND dmu_ui_tests -o ${CMAKE_BINARY_DIR}/test-results/dmu_ui_tests.txt,txt -o -,txt)
 set_tests_properties(dmu_ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

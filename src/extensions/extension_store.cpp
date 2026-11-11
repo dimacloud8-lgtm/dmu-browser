@@ -165,7 +165,9 @@ std::optional<QString> ExtensionStore::extractArchive(const QString &archive, QT
 
     QProcess tool;
 #ifdef Q_OS_WIN
-    const QString program = QStringLiteral("tar.exe");
+    // The bsdtar shipped with Windows reads zip; a GNU tar earlier in PATH (Git) does not.
+    const QString systemTar = qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/tar.exe");
+    const QString program = QFileInfo::exists(systemTar) ? systemTar : QStringLiteral("tar.exe");
     const QStringList arguments{QStringLiteral("-xf"), archive, QStringLiteral("-C"), unpacked.path()};
 #else
     const QString program = QStandardPaths::findExecutable(QStringLiteral("unzip"));
