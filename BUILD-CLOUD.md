@@ -22,3 +22,7 @@
 
 ## Якщо Actions пише «Artifact storage quota has been hit»
 Це ліміт безкоштовного сховища артефактів, а не помилка коду. Файли все одно потрапляють у **Releases** (вони квоту не витрачають). Щоб звільнити квоту: Settings → Actions → видаліть старі запуски/артефакти; квота перераховується кожні 6–12 годин.
+
+git add .
+git commit -m "Update project files"
+git push origin main
