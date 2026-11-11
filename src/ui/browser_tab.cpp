@@ -1,4 +1,5 @@
 #include "browser_tab.h"
+#include "web_view.h"
 
 #include "core/url_utils.h"
 #include "permission_prompter.h"
@@ -40,7 +41,11 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     layout->addWidget(progress_);
 
     splitter_ = new QSplitter(Qt::Vertical, this);
-    view_ = new QWebEngineView(splitter_);
+    auto *webView = new WebView(splitter_);
+    view_ = webView;
+    webView->setTranslateAvailable(true);
+    connect(webView, &WebView::searchRequested, this, &BrowserTab::searchRequested);
+    connect(webView, &WebView::translateRequested, this, &BrowserTab::translateRequested);
     page_ = new BrowserPage(services.profile, services.policy, view_);
     page_->setWindowFactory(services.windowFactory);
     view_->setPage(page_);

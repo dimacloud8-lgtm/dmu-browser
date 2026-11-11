@@ -2,11 +2,14 @@
 
 #include "core/app_info.h"
 #include "core/json_io.h"
+#include "core/translate.h"
 #include "core/url_utils.h"
 #include "data/url_record_store.h"
 #include "data/zoom_store.h"
 #include "net/download_manager.h"
 #include "net/filter_interceptor.h"
+#include "extensions/extension_store.h"
+#include "ui/extensions_dialog.h"
 #include "net/tor_manager.h"
 #include "security/password_vault.h"
 #include "browser_tab.h"
@@ -32,6 +35,12 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QFrame>
+#include <QUrlQuery>
+#include <QWebEngineScript>
+#include <QWebEngineScriptCollection>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
 #include <QMenu>
 #include <QPointer>
 #include <QMessageBox>
@@ -103,7 +112,16 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     resize(1440, 900);
 
     tabs_ = new TabWidget(this);
-    setCentralWidget(tabs_);
+    {
+        auto *central = new QWidget(this);
+        auto *box = new QVBoxLayout(central);
+        box->setContentsMargins(0, 0, 0, 0);
+        box->setSpacing(0);
+        setupTranslateBar(central);
+        box->addWidget(translateBar_);
+        box->addWidget(tabs_, 1);
+        setCentralWidget(central);
+    }
     prompter_ = new PermissionPrompter(this, this);
     downloads_ = new DownloadManager(this, this);
 
@@ -111,7 +129,13 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     bookmarks_ = new UrlRecordStore(
         persistentRoot.isEmpty() ? QString() : persistentRoot + "/bookmarks.json", 2000, this);
     history_ = new UrlRecordStore(
-        recordHistory_ ? persistentRoot + "/history.json" : QString(), 5000, this);
+        recordHistory_ ? persistentRoot + "/history.json" : QString(), 50000, this);
+
+    // Extensions are kept out of private and Tor windows (they see page content).
+    if (policy_.allowExtensions && !options_.isEphemeral()) {
+        extensions_ = new ExtensionStore(dataRoot_ + QStringLiteral("/extensions"), this);
+        connect(extensions_, &ExtensionStore::changed, this, &BrowserWindow::applyExtensions);
+    }
 
     zoom_ = new ZoomStore(persistentRoot.isEmpty() ? QString() : persistentRoot + "/zoom.json");
 
@@ -125,6 +149,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         updateNavigationButtons();
         updateBookmarkButton();
         updateWindowTitle();
+        refreshTranslateBar();
         scheduleSessionSave();
     });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &BrowserWindow::closeTab);
@@ -213,6 +238,40 @@ void BrowserWindow::applySettings()
     applyProfileSettings(profile_->settings(), options_.tor, settings_.webglEnabled);
     downloads_->setConfig({policy_.allowDownloads, settings_.askDownloadLocation});
     updateCompleter();
+    applyExtensions();
+}
+
+void BrowserWindow::applyExtensions()
+{
+    QWebEngineScriptCollection *collection = profile_->scripts();
+    const QString prefix = QStringLiteral("dmu-ext:");
+    for (const QWebEngineScript &script : collection->toList()) {
+        if (script.name().startsWith(prefix)) collection->remove(script);
+    }
+    if (!extensions_ || !settings_.extensionsEnabled) return;
+
+    for (const InjectableScript &item : extensions_->injectableScripts()) {
+        QWebEngineScript script;
+        script.setName(item.name);
+        script.setSourceCode(item.source);
+        script.setInjectionPoint(item.runAt == QLatin1String("document_start") ? QWebEngineScript::DocumentCreation
+            : item.runAt == QLatin1String("document_end") ? QWebEngineScript::DocumentReady
+            : QWebEngineScript::Deferred);
+        script.setWorldId(QWebEngineScript::ApplicationWorld);  // isolated from the page's own JS
+        script.setRunsOnSubFrames(item.allFrames);
+        collection->insert(script);
+    }
+}
+
+void BrowserWindow::showExtensions()
+{
+    if (!extensions_) {
+        QMessageBox::information(this, QStringLiteral("Розширення"), QStringLiteral(
+            "Розширення недоступні в приватних і Tor-вікнах або вимкнені політикою організації."));
+        return;
+    }
+    ExtensionsDialog dialog(extensions_, this);
+    dialog.exec();
 }
 
 // ---------------------------------------------------------------- ui setup
@@ -260,6 +319,30 @@ void BrowserWindow::setupToolbar()
     completer_->setFilterMode(Qt::MatchContains);
     address_->setCompleter(completer_);
 
+    translateButton_ = makeButton(QStringLiteral("🌐"),
+        QStringLiteral("Переклад сторінки (адреса сторінки надсилається в Google Translate)"));
+    translateButton_->setPopupMode(QToolButton::InstantPopup);
+    {
+        auto *menu = new QMenu(translateButton_);
+        translateButton_->setMenu(menu);
+        connect(menu, &QMenu::aboutToShow, this, [this, menu] {
+            menu->clear();
+            BrowserTab *tab = currentTab();
+            if (!tab) return;
+            if (translate::isTranslatedUrl(tab->url())) {
+                menu->addAction(QStringLiteral("Показати оригінал"), this, [this, tab] { showOriginal(tab); });
+                menu->addSeparator();
+            }
+            menu->addAction(QStringLiteral("Перекласти на %1").arg(translate::languageName(settings_.translateTarget)),
+                            this, [this, tab] { translateTab(tab, settings_.translateTarget); });
+            QMenu *other = menu->addMenu(QStringLiteral("Перекласти на іншу мову"));
+            for (const translate::Language &language : translate::languages()) {
+                other->addAction(language.name, this, [this, tab, code = language.code] { translateTab(tab, code); });
+            }
+            menu->addSeparator();
+            menu->addAction(QStringLiteral("Переклад виконує Google Translate"))->setEnabled(false);
+        });
+    }
     bookmarkButton_ = makeButton(QStringLiteral("☆"), QStringLiteral("Додати в закладки (Ctrl+D)"));
     auto *menuButton = makeButton(QStringLiteral("☰"), QStringLiteral("Меню"));
     menuButton->setPopupMode(QToolButton::InstantPopup);
@@ -309,6 +392,7 @@ void BrowserWindow::setupActions()
     createAction({}, QKeySequence(Qt::CTRL | Qt::Key_H), [this] { showLibrary(1); });
     add(createAction("Завантаження…", QKeySequence(Qt::CTRL | Qt::Key_J),
                      [this] { showDownloads(); }));
+    add(createAction("Розширення…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), [this] { showExtensions(); }));
     vaultAction_ = add(createAction("Паролі…", {}, [this] { showPasswordVault(); }));
     vaultAction_->setEnabled(policy_.allowPasswordVault && PasswordVault::isSupported());
     if (!PasswordVault::isSupported()) {
@@ -444,6 +528,15 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (recordHistory_ && !tab->isInternal()) history_->updateTitle(tab->url(), title);
         if (tab == currentTab()) updateWindowTitle();
     });
+    connect(tab, &BrowserTab::searchRequested, this, [this](const QString &text) {
+        openTab(url::searchUrl(text, settings_.searchEngine));
+    });
+    connect(tab, &BrowserTab::translateRequested, this,
+            [this, tab] { translateTab(tab, settings_.translateTarget); });
+    connect(tab->page(), &QWebEnginePage::loadFinished, this, [this, tab](bool ok) {
+        if (ok) offerTranslation(tab);
+        if (tab == currentTab()) refreshTranslateBar();
+    });
     connect(tab, &BrowserTab::httpsLoadFailed, this,
             [this, tab](const QUrl &failed) { offerHttpFallback(tab, failed); });
     connect(tab, &BrowserTab::zoomChanged, this, [this, tab](double factor) {
@@ -497,6 +590,113 @@ void BrowserWindow::closeTab(int index)
     tabs_->removeTab(index);
     tab->deleteLater();  // destroys the page, stopping scripts and media
     scheduleSessionSave();
+}
+
+void BrowserWindow::setupTranslateBar(QWidget *parent)
+{
+    translateBar_ = new QFrame(parent);
+    translateBar_->setFrameShape(QFrame::StyledPanel);
+    translateBar_->hide();
+    auto *row = new QHBoxLayout(translateBar_);
+    row->setContentsMargins(10, 4, 10, 4);
+    translateLabel_ = new QLabel(translateBar_);
+    translateAction_ = new QPushButton(translateBar_);
+    translateNever_ = new QPushButton(QStringLiteral("Не пропонувати для цього сайту"), translateBar_);
+    auto *close = new QToolButton(translateBar_);
+    close->setText(QStringLiteral("✕"));
+    close->setAutoRaise(true);
+    row->addWidget(translateLabel_, 1);
+    row->addWidget(translateAction_);
+    row->addWidget(translateNever_);
+    row->addWidget(close);
+
+    connect(translateAction_, &QPushButton::clicked, this, [this] {
+        BrowserTab *tab = currentTab();
+        if (!tab) return;
+        if (translate::isTranslatedUrl(tab->url())) showOriginal(tab);
+        else translateTab(tab, settings_.translateTarget);
+    });
+    connect(translateNever_, &QPushButton::clicked, this, [this] {
+        if (BrowserTab *tab = currentTab()) translateNeverHosts_.append(tab->url().host().toLower());
+        offerTab_.clear();
+        refreshTranslateBar();
+    });
+    connect(close, &QToolButton::clicked, this, [this] {
+        offerTab_.clear();
+        translateBar_->hide();
+    });
+}
+
+void BrowserWindow::translateTab(BrowserTab *tab, const QString &language)
+{
+    if (!tab) return;
+    const QUrl translated = translate::translatedUrl(tab->url(), language);
+    if (!translated.isValid()) {
+        statusBar()->showMessage(QStringLiteral(
+            "Переклад доступний лише для https-сторінок зі стандартним портом, які ще не перекладені."), 7000);
+        return;
+    }
+    offerTab_.clear();
+    tab->load(translated);
+}
+
+void BrowserWindow::showOriginal(BrowserTab *tab)
+{
+    if (!tab) return;
+    const QUrl original = translate::originalUrl(tab->url());
+    if (original.isValid()) tab->load(original);
+}
+
+void BrowserWindow::refreshTranslateBar()
+{
+    BrowserTab *tab = currentTab();
+    if (!tab || tab->isInternal()) {
+        translateBar_->hide();
+        return;
+    }
+    if (translate::isTranslatedUrl(tab->url())) {
+        const QString code = QUrlQuery(tab->url()).queryItemValue(QStringLiteral("_x_tr_tl"));
+        translateLabel_->setText(QStringLiteral("Сторінку перекладено на «%1» (Google Translate).")
+                                     .arg(translate::languageName(code)));
+        translateAction_->setText(QStringLiteral("Показати оригінал"));
+        translateNever_->hide();
+        translateBar_->show();
+        return;
+    }
+    if (offerTab_ == tab && offerPageUrl_ == tab->url()) {
+        translateLabel_->setText(QStringLiteral("Мова сторінки: «%1». Перекласти на «%2»? Адреса сторінки буде надіслана в Google Translate.")
+                                     .arg(translate::languageName(translate::primaryLanguage(offerLanguage_)),
+                                          translate::languageName(settings_.translateTarget)));
+        translateAction_->setText(QStringLiteral("Перекласти"));
+        translateNever_->show();
+        translateBar_->show();
+        return;
+    }
+    translateBar_->hide();
+}
+
+void BrowserWindow::offerTranslation(BrowserTab *tab)
+{
+    if (!tab || !settings_.translateOffer || options_.tor || tab->isInternal()) return;
+    const QUrl pageUrl = tab->url();
+    if (translate::isTranslatedUrl(pageUrl)
+        || !translate::translatedUrl(pageUrl, settings_.translateTarget).isValid()
+        || translateNeverHosts_.contains(pageUrl.host().toLower())) {
+        return;
+    }
+    QPointer<BrowserTab> guard(tab);
+    tab->page()->runJavaScript(
+        QStringLiteral("(document.documentElement.getAttribute('lang') || '')"),
+        QWebEngineScript::ApplicationWorld,
+        [this, guard, pageUrl](const QVariant &value) {
+            if (!guard || guard->url() != pageUrl) return;
+            const QString language = value.toString();
+            if (!translate::needsTranslation(language, settings_.translateTarget)) return;
+            offerTab_ = guard;
+            offerPageUrl_ = pageUrl;
+            offerLanguage_ = language;
+            if (guard == currentTab()) refreshTranslateBar();
+        });
 }
 
 void BrowserWindow::offerHttpFallback(BrowserTab *tab, const QUrl &failed)

@@ -1,5 +1,7 @@
 #include "url_record_store.h"
 
+#include <QSet>
+
 #include "core/json_io.h"
 
 #include <QJsonArray>
@@ -95,6 +97,36 @@ void UrlRecordStore::remove(const QUrl &url)
     records_.removeAt(index);
     scheduleSave();
     emit changed();
+}
+
+qsizetype UrlRecordStore::countBetween(const TimeRange &range) const
+{
+    qsizetype count = 0;
+    for (const UrlRecord &record : records_) count += range.contains(record.time) ? 1 : 0;
+    return count;
+}
+
+qsizetype UrlRecordStore::removeBetween(const TimeRange &range)
+{
+    const qsizetype removed = records_.removeIf(
+        [&range](const UrlRecord &record) { return range.contains(record.time); });
+    if (removed > 0) {
+        scheduleSave();
+        emit changed();
+    }
+    return removed;
+}
+
+qsizetype UrlRecordStore::removeUrls(const QList<QUrl> &urls)
+{
+    const QSet<QUrl> targets(urls.begin(), urls.end());
+    const qsizetype removed = records_.removeIf(
+        [&targets](const UrlRecord &record) { return targets.contains(record.url); });
+    if (removed > 0) {
+        scheduleSave();
+        emit changed();
+    }
+    return removed;
 }
 
 void UrlRecordStore::clear()

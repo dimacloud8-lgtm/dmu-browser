@@ -2,7 +2,16 @@
 
 #include "data/url_record_store.h"
 
+#include "data/time_range.h"
+
+#include <QComboBox>
+#include <QDateTimeEdit>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
+#include <QTreeWidget>
 #include <QHeaderView>
 #include <QLineEdit>
 #include <QLocale>
@@ -85,6 +94,174 @@ void RecordPanel::refresh()
     }
 }
 
+namespace {
+
+// Period choices shared by the filter and the deletion dialog.
+constexpr HistoryPreset Presets[] = {
+    HistoryPreset::AllTime,    HistoryPreset::LastHour,   HistoryPreset::Last24Hours,
+    HistoryPreset::Today,      HistoryPreset::Yesterday,  HistoryPreset::Last7Days,
+    HistoryPreset::Last30Days, HistoryPreset::ThisMonth,
+};
+
+void fillPresets(QComboBox *combo, bool withCustom)
+{
+    for (const HistoryPreset preset : Presets) {
+        combo->addItem(presetLabel(preset), static_cast<int>(preset));
+    }
+    if (withCustom) combo->addItem(QStringLiteral("Свій діапазон…"), -1);
+}
+
+TimeRange comboRange(const QComboBox *combo, const QDateTimeEdit *from, const QDateTimeEdit *to)
+{
+    const int data = combo->currentData().toInt();
+    if (data < 0) return {from->dateTime(), to->dateTime()};
+    return rangeFor(static_cast<HistoryPreset>(data), QDateTime::currentDateTime());
+}
+
+} // namespace
+
+HistoryPanel::HistoryPanel(UrlRecordStore *store, QWidget *parent)
+    : QWidget(parent), store_(store)
+{
+    auto *layout = new QVBoxLayout(this);
+    auto *top = new QHBoxLayout;
+    search_ = new QLineEdit(this);
+    search_->setPlaceholderText(QStringLiteral("Пошук в історії"));
+    search_->setClearButtonEnabled(true);
+    period_ = new QComboBox(this);
+    fillPresets(period_, false);
+    top->addWidget(search_, 1);
+    top->addWidget(new QLabel(QStringLiteral("Період:"), this));
+    top->addWidget(period_);
+    layout->addLayout(top);
+
+    tree_ = new QTreeWidget(this);
+    tree_->setColumnCount(3);
+    tree_->setHeaderLabels({QStringLiteral("Назва"), QStringLiteral("Адреса"), QStringLiteral("Час")});
+    tree_->setColumnWidth(0, 280);
+    tree_->setColumnWidth(1, 340);
+    tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tree_->setUniformRowHeights(true);
+    layout->addWidget(tree_, 1);
+
+    auto *buttons = new QHBoxLayout;
+    auto *open = new QPushButton(QStringLiteral("Відкрити"), this);
+    auto *remove = new QPushButton(QStringLiteral("Видалити вибране"), this);
+    auto *byPeriod = new QPushButton(QStringLiteral("Видалити за період…"), this);
+    buttons->addWidget(open);
+    buttons->addWidget(remove);
+    buttons->addStretch(1);
+    buttons->addWidget(byPeriod);
+    layout->addLayout(buttons);
+
+    connect(search_, &QLineEdit::textChanged, this, &HistoryPanel::refresh);
+    connect(period_, &QComboBox::currentIndexChanged, this, &HistoryPanel::refresh);
+    connect(store_, &UrlRecordStore::changed, this, &HistoryPanel::refresh);
+    const auto openCurrent = [this] {
+        QTreeWidgetItem *item = tree_->currentItem();
+        if (!item || !item->parent()) return;
+        emit openRequested(QUrl(item->data(1, Qt::UserRole).toString()));
+    };
+    connect(open, &QPushButton::clicked, this, openCurrent);
+    connect(tree_, &QTreeWidget::itemDoubleClicked, this, openCurrent);
+    connect(remove, &QPushButton::clicked, this, [this] { store_->removeUrls(selectedUrls()); });
+    connect(byPeriod, &QPushButton::clicked, this, &HistoryPanel::deleteByPeriod);
+    refresh();
+}
+
+QList<QUrl> HistoryPanel::selectedUrls() const
+{
+    QList<QUrl> urls;
+    for (QTreeWidgetItem *item : tree_->selectedItems()) {
+        if (item->parent()) {
+            urls.append(QUrl(item->data(1, Qt::UserRole).toString()));
+        } else {  // a day heading selects all of its rows
+            for (int i = 0; i < item->childCount(); ++i) {
+                urls.append(QUrl(item->child(i)->data(1, Qt::UserRole).toString()));
+            }
+        }
+    }
+    return urls;
+}
+
+void HistoryPanel::refresh()
+{
+    const TimeRange range = comboRange(period_, nullptr, nullptr);
+    const QDate today = QDate::currentDate();
+    tree_->clear();
+
+    QTreeWidgetItem *group = nullptr;
+    QDate groupDay;
+    for (const UrlRecord &record : store_->search(search_->text())) {
+        if (!range.contains(record.time)) continue;
+        const QDate day = record.time.date();
+        if (!group || day != groupDay) {
+            group = new QTreeWidgetItem(tree_, {dayHeading(day, today)});
+            QFont bold = group->font(0);
+            bold.setBold(true);
+            group->setFont(0, bold);
+            groupDay = day;
+        }
+        auto *item = new QTreeWidgetItem(group, {
+            record.title.isEmpty() ? record.url.host() : record.title,
+            record.url.toDisplayString(),
+            QLocale().toString(record.time.time(), QLocale::ShortFormat)});
+        item->setData(1, Qt::UserRole, record.url.toString(QUrl::FullyEncoded));
+    }
+    tree_->expandAll();
+}
+
+void HistoryPanel::deleteByPeriod()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Видалити історію за період"));
+    auto *form = new QFormLayout(&dialog);
+
+    auto *combo = new QComboBox(&dialog);
+    fillPresets(combo, true);
+    combo->setCurrentIndex(1);  // last hour: the safest default
+    auto *from = new QDateTimeEdit(QDateTime::currentDateTime().addDays(-1), &dialog);
+    auto *to = new QDateTimeEdit(QDateTime::currentDateTime(), &dialog);
+    for (QDateTimeEdit *edit : {from, to}) {
+        edit->setCalendarPopup(true);
+        edit->setDisplayFormat(QStringLiteral("dd.MM.yyyy HH:mm"));
+    }
+    auto *summary = new QLabel(&dialog);
+    form->addRow(QStringLiteral("Період"), combo);
+    form->addRow(QStringLiteral("Від"), from);
+    form->addRow(QStringLiteral("До"), to);
+    form->addRow(summary);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto *confirm = buttons->addButton(QStringLiteral("Видалити"), QDialogButtonBox::AcceptRole);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    const auto update = [&] {
+        const bool custom = combo->currentData().toInt() < 0;
+        from->setEnabled(custom);
+        to->setEnabled(custom);
+        const qsizetype count = store_->countBetween(comboRange(combo, from, to));
+        summary->setText(QStringLiteral("Буде видалено записів: %1").arg(count));
+        confirm->setEnabled(count > 0);
+    };
+    connect(combo, &QComboBox::currentIndexChanged, &dialog, update);
+    connect(from, &QDateTimeEdit::dateTimeChanged, &dialog, update);
+    connect(to, &QDateTimeEdit::dateTimeChanged, &dialog, update);
+    update();
+
+    if (dialog.exec() != QDialog::Accepted) return;
+    const TimeRange range = comboRange(combo, from, to);
+    const qsizetype count = store_->countBetween(range);
+    if (range.isUnbounded() || count > 200) {
+        const auto answer = QMessageBox::question(this, windowTitle(),
+            QStringLiteral("Видалити %1 записів історії безповоротно?").arg(count));
+        if (answer != QMessageBox::Yes) return;
+    }
+    store_->removeBetween(range);
+}
+
 LibraryDialog::LibraryDialog(UrlRecordStore *bookmarks, UrlRecordStore *history,
                              int initialTab, QWidget *parent)
     : QDialog(parent)
@@ -95,14 +272,14 @@ LibraryDialog::LibraryDialog(UrlRecordStore *bookmarks, UrlRecordStore *history,
     auto *layout = new QVBoxLayout(this);
     auto *tabs = new QTabWidget(this);
     auto *bookmarkPanel = new RecordPanel(bookmarks, false, tabs);
-    auto *historyPanel = new RecordPanel(history, true, tabs);
+    auto *historyPanel = new HistoryPanel(history, tabs);
     tabs->addTab(bookmarkPanel, QStringLiteral("Закладки"));
     tabs->addTab(historyPanel, QStringLiteral("Історія"));
     tabs->setCurrentIndex(initialTab);
     layout->addWidget(tabs);
 
     connect(bookmarkPanel, &RecordPanel::openRequested, this, &LibraryDialog::openRequested);
-    connect(historyPanel, &RecordPanel::openRequested, this, &LibraryDialog::openRequested);
+    connect(historyPanel, &HistoryPanel::openRequested, this, &LibraryDialog::openRequested);
 }
 
 } // namespace dmu

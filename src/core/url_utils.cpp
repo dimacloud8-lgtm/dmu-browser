@@ -89,10 +89,39 @@ QUrl searchUrl(const QString &query, const QString &searchTemplate)
     return QUrl(QString(effective).replace(PlaceholderToken, encoded));
 }
 
+QString shortcutTemplate(const QString &keyword)
+{
+    struct Shortcut { const char *key; const char *templateUrl; };
+    static constexpr Shortcut Shortcuts[] = {
+        {"g", "https://www.google.com.ua/search?q={query}"},
+        {"ddg", "https://duckduckgo.com/?q={query}"},
+        {"bing", "https://www.bing.com/search?q={query}"},
+        {"brave", "https://search.brave.com/search?q={query}"},
+        {"yt", "https://www.youtube.com/results?search_query={query}"},
+        {"wiki", "https://uk.wikipedia.org/w/index.php?search={query}"},
+        {"maps", "https://www.google.com/maps/search/{query}"},
+    };
+    const QString key = keyword.toLower();
+    for (const Shortcut &shortcut : Shortcuts) {
+        if (key == QLatin1String(shortcut.key)) return QString::fromLatin1(shortcut.templateUrl);
+    }
+    return {};
+}
+
 QUrl fromUserInput(const QString &input, const QString &searchTemplate)
 {
     const QString value = input.trimmed();
     if (value.isEmpty()) return {};
+
+    // "yt: котики" searches with another engine for this one query.
+    static const QRegularExpression shortcutPattern(
+        QStringLiteral("^([A-Za-z]{1,6}):\\s*(\\S.*)$"));
+    if (const auto match = shortcutPattern.match(value);
+        match.hasMatch() && !match.captured(2).startsWith(QLatin1String("//"))) {
+        if (const QString engine = shortcutTemplate(match.captured(1)); !engine.isEmpty()) {
+            return searchUrl(match.captured(2), engine);
+        }
+    }
 
     const auto asSearch = [&] { return searchUrl(value, searchTemplate); };
     if (value.contains(QRegularExpression(QStringLiteral("\\s")))) {

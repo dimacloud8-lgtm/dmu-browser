@@ -9,7 +9,7 @@ namespace dmu {
 
 struct Settings {
     QString homepage;  // empty => built-in start page
-    QString searchEngine{QStringLiteral("https://duckduckgo.com/?q={query}")};
+    QString searchEngine{QStringLiteral("https://www.google.com.ua/search?q={query}")};
     bool httpsOnly{true};
     QStringList httpsExceptions;  // hosts that may stay on plain HTTP
     bool sendGpc{true};           // Sec-GPC + DNT
@@ -19,6 +19,9 @@ struct Settings {
     bool askDownloadLocation{false};
     bool clearDataOnExit{false};
     bool webglEnabled{true};
+    QString translateTarget{QStringLiteral("uk")};  // language pages are translated into
+    bool translateOffer{true};                      // suggest translating foreign pages
+    bool extensionsEnabled{true};
 };
 
 Settings loadSettings(const QString &path);

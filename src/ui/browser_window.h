@@ -5,6 +5,7 @@
 #include "core/settings.h"
 
 #include <QList>
+#include <QPointer>
 #include <QMainWindow>
 #include <QUrl>
 #include <QStringList>
@@ -23,6 +24,9 @@ class QToolBar;
 class QToolButton;
 class QWebEngineProfile;
 
+class QFrame;
+class QPushButton;
+
 namespace dmu {
 
 class BrowserTab;
@@ -33,6 +37,7 @@ class PasswordVault;
 class PermissionPrompter;
 class TabWidget;
 class TorManager;
+class ExtensionStore;
 class UrlRecordStore;
 class ZoomStore;
 
@@ -69,6 +74,11 @@ private:
     void closeTab(int index);
     void reopenClosedTab();
     void showTabMenu(int index, const QPoint &globalPos);
+    void setupTranslateBar(QWidget *parent);
+    void translateTab(BrowserTab *tab, const QString &language);
+    void showOriginal(BrowserTab *tab);
+    void refreshTranslateBar();
+    void offerTranslation(BrowserTab *tab);
     void offerHttpFallback(BrowserTab *tab, const QUrl &failed);
     void selectTabOffset(int offset);
     BrowserTab *currentTab() const;
@@ -93,6 +103,8 @@ private:
     void showPrivacyShield();
     void showAbout();
     void showLibrary(int tabIndex);
+    void showExtensions();
+    void applyExtensions();
     void showDownloads();
     void showPasswordVault();
     void importFilterList();
@@ -136,7 +148,17 @@ private:
     QLabel *securityLabel_{};
     QLabel *blockedLabel_{};
     QLabel *torStatusLabel_{};
+    QFrame *translateBar_{};
+    QLabel *translateLabel_{};
+    QPushButton *translateAction_{};
+    QPushButton *translateNever_{};
+    QToolButton *translateButton_{};
+    QPointer<BrowserTab> offerTab_;
+    QUrl offerPageUrl_;
+    QString offerLanguage_;
+    QStringList translateNeverHosts_;
     TorManager *tor_{};
+    ExtensionStore *extensions_{};
     QToolButton *backButton_{};
     QToolButton *forwardButton_{};
     QToolButton *reloadButton_{};

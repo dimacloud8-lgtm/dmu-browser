@@ -40,6 +40,9 @@ private:
     QCheckBox *askDownload_{};
     QCheckBox *clearOnExit_{};
     QCheckBox *webgl_{};
+    QComboBox *translateTarget_{};
+    QCheckBox *translateOffer_{};
+    QCheckBox *extensionsEnabled_{};
 };
 
 } // namespace dmu

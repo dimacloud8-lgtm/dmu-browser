@@ -18,8 +18,12 @@ set(DMU_CORE_SOURCES
     src/core/json_io.cpp
     src/core/launch_options.cpp
     src/core/policy.cpp
+    src/core/translate.cpp
+    src/extensions/extension.cpp
+    src/extensions/extension_store.cpp
     src/core/settings.cpp
     src/core/url_utils.cpp
+    src/data/time_range.cpp
     src/data/url_record_store.cpp
     src/data/zoom_store.cpp
     src/net/filter_interceptor.cpp
@@ -47,6 +51,9 @@ qt_add_executable(DMU
     src/security/password_vault.cpp
     src/ui/browser_page.cpp
     src/ui/browser_tab.cpp
+    src/ui/extensions_dialog.cpp
+    src/ui/web_view.cpp
+    src/ui/web_view.h
     src/ui/browser_window.cpp
     src/ui/downloads_dialog.cpp
     src/ui/library_dialog.cpp

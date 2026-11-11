@@ -1,5 +1,7 @@
 #pragma once
 
+#include "time_range.h"
+
 #include <QDateTime>
 #include <QList>
 #include <QObject>
@@ -34,6 +36,10 @@ public:
     void upsert(const QUrl &url, const QString &title);
     void updateTitle(const QUrl &url, const QString &title);
     void remove(const QUrl &url);
+    // Removes records whose time lies in `range`; returns how many were removed.
+    qsizetype removeBetween(const TimeRange &range);
+    qsizetype countBetween(const TimeRange &range) const;
+    qsizetype removeUrls(const QList<QUrl> &urls);
     void clear();
     void flush();
 

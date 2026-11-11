@@ -7,7 +7,7 @@
 namespace dmu::url {
 
 inline const QString DefaultSearchTemplate =
-    QStringLiteral("https://duckduckgo.com/?q={query}");
+    QStringLiteral("https://www.google.com.ua/search?q={query}");
 
 // Lower-case ACE (Punycode) form without "*." prefix / trailing dot.
 // Returns an empty string for unusable input.
@@ -23,6 +23,10 @@ bool isLocalOrPrivateHost(const QString &host);
 
 bool isValidSearchTemplate(const QString &candidate);
 QUrl searchUrl(const QString &query, const QString &searchTemplate);
+
+// Address-bar engine shortcuts: "g: текст", "ddg: ...", "yt: ...", "wiki: ...".
+// Returns the template for a keyword or an empty string when unknown.
+QString shortcutTemplate(const QString &keyword);
 
 // Converts address-bar text into a navigable http(s) URL or a search URL.
 QUrl fromUserInput(const QString &input, const QString &searchTemplate);

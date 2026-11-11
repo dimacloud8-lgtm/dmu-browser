@@ -60,6 +60,8 @@ signals:
     void fullScreenToggled(bool on);
     void zoomChanged(double factor);
     void httpsLoadFailed(const QUrl &url);
+    void searchRequested(const QString &text);
+    void translateRequested();
 
 private:
     void buildFindBar(QWidget *container);

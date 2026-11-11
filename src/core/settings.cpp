@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include "translate.h"
 #include "url_utils.h"
 
 #include <QDir>
@@ -40,10 +41,14 @@ Settings loadSettings(const QString &path)
         "askDownloadLocation", defaults.askDownloadLocation).toBool();
     s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
     s.webglEnabled = store.value("webglEnabled", defaults.webglEnabled).toBool();
+    s.translateTarget = store.value("translateTarget", defaults.translateTarget).toString();
+    s.translateOffer = store.value("translateOffer", defaults.translateOffer).toBool();
+    s.extensionsEnabled = store.value("extensionsEnabled", defaults.extensionsEnabled).toBool();
 
     if (!s.homepage.isEmpty() && url::fromUserInput(s.homepage, {}).isEmpty()) {
         s.homepage.clear();
     }
+    if (!translate::isSupportedLanguage(s.translateTarget)) s.translateTarget = defaults.translateTarget;
     if (!url::isValidSearchTemplate(s.searchEngine)) {
         s.searchEngine = defaults.searchEngine;
     }
@@ -64,6 +69,9 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("restoreSession", s.restoreSession);
     store.setValue("askDownloadLocation", s.askDownloadLocation);
     store.setValue("clearDataOnExit", s.clearDataOnExit);
+    store.setValue("translateTarget", s.translateTarget);
+    store.setValue("translateOffer", s.translateOffer);
+    store.setValue("extensionsEnabled", s.extensionsEnabled);
     store.setValue("webglEnabled", s.webglEnabled);
     store.sync();
     return store.status() == QSettings::NoError;

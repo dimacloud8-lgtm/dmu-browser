@@ -1,5 +1,6 @@
 #include "settings_dialog.h"
 
+#include "core/translate.h"
 #include "core/url_utils.h"
 
 #include <QCheckBox>
@@ -12,16 +13,18 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace dmu {
 
 namespace {
 struct Engine { const char *name; const char *templateUrl; };
 constexpr Engine Engines[] = {
+    {"Google (Україна)", "https://www.google.com.ua/search?q={query}"},
     {"DuckDuckGo", "https://duckduckgo.com/?q={query}"},
     {"Startpage", "https://www.startpage.com/do/search?q={query}"},
     {"Brave Search", "https://search.brave.com/search?q={query}"},
-    {"Google", "https://www.google.com/search?q={query}"},
+    {"Google (міжнародний)", "https://www.google.com/search?q={query}"},
     {"Bing", "https://www.bing.com/search?q={query}"},
 };
 constexpr int CustomIndex = static_cast<int>(std::size(Engines));
@@ -63,6 +66,13 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
         if (index < CustomIndex) customSearch_->setText(QString::fromLatin1(Engines[index].templateUrl));
     });
 
+    translateTarget_ = new QComboBox(this);
+    for (const translate::Language &language : translate::languages()) {
+        translateTarget_->addItem(language.name, language.code);
+    }
+    translateTarget_->setCurrentIndex(std::max(0, translateTarget_->findData(current.translateTarget)));
+    form->addRow(QStringLiteral("Мова перекладу сторінок"), translateTarget_);
+
     const auto check = [this](const QString &text, bool value) {
         auto *box = new QCheckBox(text, this);
         box->setChecked(value);
@@ -78,9 +88,14 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
     askDownload_ = check(QStringLiteral("Питати, куди зберігати файли"), current.askDownloadLocation);
     clearOnExit_ = check(QStringLiteral("Очищати cookies і кеш при виході"), current.clearDataOnExit);
     webgl_ = check(QStringLiteral("WebGL (вимкніть для менш унікального відбитка)"), current.webglEnabled);
+    translateOffer_ = check(QStringLiteral("Пропонувати переклад сторінок іншою мовою (адреса йде в Google Translate)"),
+                            current.translateOffer);
+    extensionsEnabled_ = check(QStringLiteral("Дозволити розширення (скрипти на сторінках; лише звичайні вікна)"),
+                               current.extensionsEnabled);
 
     for (auto *box : {httpsOnly_, sendGpc_, blockTrackers_, blockThirdPartyCookies_,
-                      restoreSession_, askDownload_, clearOnExit_, webgl_}) {
+                      restoreSession_, askDownload_, clearOnExit_, webgl_,
+                      translateOffer_, extensionsEnabled_}) {
         form->addRow(box);
         if (box == httpsOnly_) form->addRow(httpsExceptions_);
     }
@@ -147,6 +162,9 @@ Settings SettingsDialog::result() const
     s.askDownloadLocation = askDownload_->isChecked();
     s.clearDataOnExit = clearOnExit_->isChecked();
     s.webglEnabled = webgl_->isChecked();
+    s.translateTarget = translateTarget_->currentData().toString();
+    s.translateOffer = translateOffer_->isChecked();
+    s.extensionsEnabled = extensionsEnabled_->isChecked();
     return s;
 }
 

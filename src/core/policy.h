@@ -21,6 +21,7 @@ struct Policy {
     bool allowDevTools{true};
     bool allowPasswordVault{true};
     bool allowDownloads{true};
+    bool allowExtensions{true};
     bool allowFilterImport{true};
     bool allowHistory{true};
 

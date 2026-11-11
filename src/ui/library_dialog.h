@@ -5,6 +5,9 @@
 
 class QLineEdit;
 class QTableWidget;
+class QTreeWidget;
+class QComboBox;
+class QDateTimeEdit;
 
 namespace dmu {
 
@@ -29,6 +32,29 @@ private:
     bool showTime_;
     QLineEdit *search_{};
     QTableWidget *table_{};
+};
+
+// History grouped by day with a period filter and deletion of selected rows
+// or of a whole period (hour, day, month, custom range, everything).
+class HistoryPanel final : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit HistoryPanel(UrlRecordStore *store, QWidget *parent = nullptr);
+
+signals:
+    void openRequested(const QUrl &url);
+
+private:
+    void refresh();
+    QList<QUrl> selectedUrls() const;
+    void deleteByPeriod();
+
+    UrlRecordStore *store_;
+    QLineEdit *search_{};
+    QComboBox *period_{};
+    QTreeWidget *tree_{};
 };
 
 class LibraryDialog final : public QDialog

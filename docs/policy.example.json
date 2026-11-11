@@ -8,6 +8,7 @@
   "allowDevTools": false,
   "allowPasswordVault": false,
   "allowDownloads": true,
+  "allowExtensions": false,
   "allowFilterImport": false,
   "allowHistory": true,
   "blockedDomains": ["facebook.com", "tiktok.com"],
