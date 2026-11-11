@@ -33,16 +33,38 @@ $version = (Get-Content -LiteralPath (Join-Path $root "VERSION") -Raw).Trim()
 $env:PATH = "$QtCMakePrefix\bin;$env:PATH"
 
 Step "Конфігурація CMake (DMU $version)"
-Run { cmake -S . -B $BuildDirectory "-DCMAKE_PREFIX_PATH=$QtCMakePrefix" -DCMAKE_BUILD_TYPE=Release } "CMake configure failed."
+Run { cmake -S . -B $BuildDirectory "-DCMAKE_PREFIX_PATH=$QtCMakePrefix" } "CMake configure failed."
 
 Step "Компіляція"
 Run { cmake --build $BuildDirectory --config Release --parallel } "Build failed."
 
 if (-not $SkipTests) {
-    Step "Unit-тести"
-    $env:QT_QPA_PLATFORM = "offscreen"
-    Run { ctest --test-dir $BuildDirectory -C Release --output-on-failure } "Unit tests failed."
-    Remove-Item Env:\QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+    Step "Unit-тести (детальний режим)"
+
+    # Зберігаємо попереднє значення змінної середовища.
+    $previousQtPlatform = $env:QT_QPA_PLATFORM
+    $hadQtPlatform = Test-Path Env:\QT_QPA_PLATFORM
+
+    try {
+        $env:QT_QPA_PLATFORM = "offscreen"
+
+        Run {
+            ctest `
+                --test-dir $BuildDirectory `
+                -C Release `
+                --output-on-failure `
+                --verbose `
+                --no-tests=error
+        } "Unit tests failed. Перевірте детальний вивід CTest вище."
+    }
+    finally {
+        if ($hadQtPlatform) {
+            $env:QT_QPA_PLATFORM = $previousQtPlatform
+        }
+        else {
+            Remove-Item Env:\QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 $exe = Get-ChildItem -Path $BuildDirectory -Recurse -Filter "DMU.exe" |
