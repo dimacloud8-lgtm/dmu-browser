@@ -1,14 +1,13 @@
 #include "time_range.h"
 
 #include <QLocale>
-#include <QTimeZone>
 
 namespace dmu {
 
 TimeRange rangeFor(HistoryPreset preset, const QDateTime &now)
 {
     const QDate today = now.date();
-    const auto startOf = [&](const QDate &day) { return day.startOfDay(now.timeZone()); };
+    const auto startOf = [&](const QDate &day) { return day.startOfDay(now.timeSpec()); };
     switch (preset) {
     case HistoryPreset::LastHour: return {now.addSecs(-3600), {}};
     case HistoryPreset::Last24Hours: return {now.addDays(-1), {}};
