@@ -1,19 +1,12 @@
 <#
 .SYNOPSIS
-  Збірка DMU Browser для Windows: компіляція, тести, розгортання Qt, portable ZIP та (за наявності Inno Setup) інсталятор.
-
-.EXAMPLE
-  .\scripts\Build-Windows.ps1 -QtCMakePrefix "C:\Qt\6.8.3\msvc2022_64" -CreateInstaller
-
-  У хмарі (GitHub Actions) запускається автоматично: див. .github/workflows/build.yml
+    Збірка DMU Browser для Windows: компіляція, тести, розгортання Qt, portable ZIP та (за наявності Inno Setup) інсталятор.
 #>
 [CmdletBinding()]
 param(
-    # Каталог Qt (той, що містить bin\windeployqt.exe). За замовчуванням береться з QT_ROOT_DIR / QTDIR.
     [string]$QtCMakePrefix = $(if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:QTDIR }),
     [string]$BuildDirectory = "build",
     [string]$StageDirectory = "dist",
-    # Версія Tor Browser Expert Bundle для вбудованого Tor (порожньо = без Tor).
     [string]$TorBundleVersion = "",
     [switch]$SkipTests,
     [switch]$CreateInstaller
@@ -62,17 +55,15 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -F
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $exe.FullName -Destination $stage
 
-# Локальні (app-local) бібліотеки CRT: працює на чистій Windows без vc_redist.
 $crtDir = $null
 if ($env:VCToolsRedistDir) {
     $crtDir = Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir "x64") -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
         Select-Object -First 1
 }
 
-# Опції --webengine у Qt 6 немає: windeployqt сам визначає WebEngine за залежностями exe.
 $deployArgs = @("--release")
 if ($crtDir) {
-    $deployArgs += "--no-compiler-runtime"   # інакше windeployqt додає зайвий vc_redist.x64.exe
+    $deployArgs += "--no-compiler-runtime"
 } else {
     Write-Warning "Каталог VC CRT не знайдено (VCToolsRedistDir): додається vc_redist.x64.exe від windeployqt."
     $deployArgs += "--compiler-runtime"
@@ -81,7 +72,6 @@ Run { & (Join-Path $QtCMakePrefix "bin\windeployqt.exe") @deployArgs (Join-Path 
 if ($crtDir) {
     Copy-Item -Path (Join-Path $crtDir.FullName "*.dll") -Destination $stage -Force
 }
-# Налагоджувальні QML-плагіни користувачам не потрібні.
 Remove-Item -LiteralPath (Join-Path $stage "qmltooling") -Recurse -Force -ErrorAction SilentlyContinue
 
 foreach ($required in @("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll", "Qt6Widgets.dll")) {
@@ -107,21 +97,19 @@ if ($TorBundleVersion) {
     }
 }
 
-# Запускачі без інсталяції (працюють і з інсталятором, і з portable-архівом).
 $launchers = [ordered]@{
-    "Start-DMU.cmd"         = ""
+    "Start-DMU.cmd"        = ""
     "Start-DMU-Private.cmd" = " --private"
     "Start-DMU-Tor.cmd"     = " --tor"
 }
 foreach ($name in $launchers.Keys) {
     $line = '@echo off' + "`r`n" + 'start "" "%~dp0DMU.exe"' + $launchers[$name] + ' %*' + "`r`n"
-    [IO.File]::WriteAllText((Join-Path $stage $name), $line, [Text.Encoding]::ASCII)
+    [System.IO.File]::WriteAllText((Join-Path $stage $name), $line, [System.Text.Encoding]::ASCII)
 }
 
 Step "Portable ZIP"
 $zip = Join-Path (Join-Path $root $StageDirectory) "DMU-Browser-$version-portable-x64.zip"
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-# portable.flag: дані зберігаються в папці data поруч із DMU.exe, а не в профілі Windows.
 $flag = Join-Path $stage "portable.flag"
 Set-Content -LiteralPath $flag -Value "DMU portable mode" -Encoding ASCII
 Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
@@ -141,4 +129,4 @@ if ($CreateInstaller) {
 }
 
 Step "Готово"
-Get-ChildItem (Join-Path $root $StageDirectory) -File | ForEach-Object { Write-Host (" {0}  ({1:N1} МБ)" -f $_.Name, ($_.Length / 1MB)) }
+Get-ChildItem (Join-Path $root $StageDirectory) -File | ForEach-Object { Write-Host (" {0}  ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB)) }
