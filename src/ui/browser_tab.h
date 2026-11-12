@@ -60,6 +60,7 @@ signals:
     void fullScreenToggled(bool on);
     void zoomChanged(double factor);
     void httpsLoadFailed(const QUrl &url);
+    void translationFailed(const QUrl &url, const QString &reason);
     void searchRequested(const QString &text);
     void translateRequested();
 

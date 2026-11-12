@@ -1,4 +1,7 @@
 #include "browser_tab.h"
+#include "core/translate.h"
+
+#include <QWebEngineLoadingInfo>
 #include "web_view.h"
 
 #include "core/url_utils.h"
@@ -71,13 +74,28 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
         progress_->setValue(value);
         emit navigationStateChanged();
     });
+    // Load failures are classified by their error domain: only a real connection
+    // failure of an https page may lead to the "open over HTTP" offer.
+    connect(page_, &QWebEnginePage::loadingChanged, this, [this](const QWebEngineLoadingInfo &info) {
+        // (A failed load is reported with isErrorPage() == true: do not filter on it.)
+        if (info.status() != QWebEngineLoadingInfo::LoadFailedStatus || isInternal()) return;
+        const QUrl failed = info.url();
+        constexpr int ErrAborted = -3;  // navigation replaced or cancelled by the user
+        if (info.errorCode() == ErrAborted) return;
+
+        if (translate::isTranslatedUrl(failed)) {
+            emit translationFailed(failed, info.errorString());
+        } else if (failed.scheme() == QLatin1String("https")
+                   && info.errorDomain() == QWebEngineLoadingInfo::ConnectionErrorDomain) {
+            emit httpsLoadFailed(failed);
+        }
+    });
     connect(view_, &QWebEngineView::loadFinished, this, [this](bool ok) {
         loading_ = false;
         progress_->hide();
         emit loadStateChanged(false);
         emit navigationStateChanged();
         if (ok && !isInternal()) emit pageVisited(url(), title());
-        if (!ok && !isInternal() && url().scheme() == QLatin1String("https")) emit httpsLoadFailed(url());
     });
 
     connect(page_, &QWebEnginePage::fullScreenRequested, this,

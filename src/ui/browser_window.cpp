@@ -537,6 +537,13 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (ok) offerTranslation(tab);
         if (tab == currentTab()) refreshTranslateBar();
     });
+    connect(tab, &BrowserTab::translationFailed, this, [this, tab](const QUrl &, const QString &) {
+        // The translation proxy answered with an error (many sites block it).
+        statusBar()->showMessage(QStringLiteral(
+            "Не вдалося перекласти сторінку: сайт або Google Translate відмовили. "
+            "Натисніть 🌐 → «Показати оригінал»."), 15000);
+        if (tab == currentTab()) refreshTranslateBar();
+    });
     connect(tab, &BrowserTab::httpsLoadFailed, this,
             [this, tab](const QUrl &failed) { offerHttpFallback(tab, failed); });
     connect(tab, &BrowserTab::zoomChanged, this, [this, tab](double factor) {

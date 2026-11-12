@@ -10,6 +10,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QWebEngineLoadingInfo>
 #include <QWebEngineScript>
 #include <QWebEngineScriptCollection>
 #include <QWebEngineProfile>
@@ -128,6 +129,54 @@ private slots:
 
         QCOMPARE(titleFor(QString("http://127.0.0.1/*")), QString("injected"));
         QCOMPARE(titleFor(QString("https://other.example/*")), QString("orig"));
+    }
+
+    // The "open over HTTP" offer relies on telling connection failures from HTTP errors.
+    void loadFailureDomains()
+    {
+        QTcpServer http;  // always answers 403, like a site that blocks the translation proxy
+        QVERIFY(http.listen(QHostAddress::LocalHost));
+        connect(&http, &QTcpServer::newConnection, &http, [&http] {
+            while (QTcpSocket *socket = http.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    socket->readAll();
+                    socket->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        quint16 closedPort = 0;
+        {
+            QTcpServer probe;
+            QVERIFY(probe.listen(QHostAddress::LocalHost));
+            closedPort = probe.serverPort();
+        }
+
+        const auto domainFor = [](const QUrl &url) {
+            QWebEngineProfile profile;
+            QWebEnginePage page(&profile);
+            QWebEngineLoadingInfo::ErrorDomain domain = QWebEngineLoadingInfo::NoErrorDomain;
+            int code = 0;
+            connect(&page, &QWebEnginePage::loadingChanged, &page, [&](const QWebEngineLoadingInfo &info) {
+                if (info.status() == QWebEngineLoadingInfo::LoadFailedStatus) {
+                    domain = info.errorDomain();
+                    code = info.errorCode();
+                }
+            });
+            QSignalSpy finished(&page, &QWebEnginePage::loadFinished);
+            page.load(url);
+            finished.wait(15000);
+            QTest::qWait(200);
+            return std::pair<int, int>(static_cast<int>(domain), code);
+        };
+
+        const auto refused = domainFor(QUrl(QString("https://127.0.0.1:%1/").arg(closedPort)));
+        QCOMPARE(refused.first, static_cast<int>(QWebEngineLoadingInfo::ConnectionErrorDomain));
+        const auto forbidden = domainFor(QUrl(QString("http://127.0.0.1:%1/").arg(http.serverPort())));
+        QVERIFY2(forbidden.first != static_cast<int>(QWebEngineLoadingInfo::ConnectionErrorDomain),
+                 qPrintable(QString("403 must not look like a connection failure (domain %1, code %2)")
+                                .arg(forbidden.first).arg(forbidden.second)));
+        qInfo() << "refused:" << refused << "403:" << forbidden;
     }
 };
 
