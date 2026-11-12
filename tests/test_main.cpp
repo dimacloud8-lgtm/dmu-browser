@@ -648,7 +648,12 @@ private slots:
         QVERIFY(inside.open(QIODevice::WriteOnly));
         inside.write("document.title='x'");
         inside.close();
-        QFile::link(dir.filePath("secret.js"), dir.filePath("ext/link.js"));  // symlink out of the directory
+#ifndef Q_OS_WIN
+        // A symlink pointing out of the extension directory must not be followed.
+        // (On Windows QFile::link makes a ".lnk" shortcut file, which QFileInfo
+        // resolves differently, so the case is covered on Unix only.)
+        QFile::link(dir.filePath("secret.js"), dir.filePath("ext/link.js"));
+#endif
 
         Extension extension;
         extension.id = "t";
