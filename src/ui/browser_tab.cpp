@@ -1,6 +1,4 @@
 #include "browser_tab.h"
-#include "core/translate.h"
-
 #include <QWebEngineLoadingInfo>
 #include "web_view.h"
 
@@ -65,6 +63,7 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     connect(view_, &QWebEngineView::iconChanged, this, &BrowserTab::iconChanged);
 
     connect(view_, &QWebEngineView::loadStarted, this, [this] {
+        translation_ = TranslationState::Idle;  // a new document is never translated yet
         loading_ = true;
         progress_->setValue(0);
         progress_->show();
@@ -83,10 +82,8 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
         constexpr int ErrAborted = -3;  // navigation replaced or cancelled by the user
         if (info.errorCode() == ErrAborted) return;
 
-        if (translate::isTranslatedUrl(failed)) {
-            emit translationFailed(failed, info.errorString());
-        } else if (failed.scheme() == QLatin1String("https")
-                   && info.errorDomain() == QWebEngineLoadingInfo::ConnectionErrorDomain) {
+        if (failed.scheme() == QLatin1String("https")
+            && info.errorDomain() == QWebEngineLoadingInfo::ConnectionErrorDomain) {
             emit httpsLoadFailed(failed);
         }
     });

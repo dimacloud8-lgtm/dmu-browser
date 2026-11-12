@@ -88,7 +88,7 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
     askDownload_ = check(QStringLiteral("Питати, куди зберігати файли"), current.askDownloadLocation);
     clearOnExit_ = check(QStringLiteral("Очищати cookies і кеш при виході"), current.clearDataOnExit);
     webgl_ = check(QStringLiteral("WebGL (вимкніть для менш унікального відбитка)"), current.webglEnabled);
-    translateOffer_ = check(QStringLiteral("Пропонувати переклад сторінок іншою мовою (адреса йде в Google Translate)"),
+    translateOffer_ = check(QStringLiteral("Пропонувати переклад сторінок іншою мовою (текст сторінки йде в Google Translate)"),
                             current.translateOffer);
     extensionsEnabled_ = check(QStringLiteral("Дозволити розширення (скрипти на сторінках; лише звичайні вікна)"),
                                current.extensionsEnabled);

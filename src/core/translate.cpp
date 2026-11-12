@@ -1,37 +1,11 @@
 #include "translate.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QRegularExpression>
 #include <QUrlQuery>
 
 namespace dmu::translate {
-
-namespace {
-const QString ProxySuffix = QStringLiteral(".translate.goog");
-
-bool isTranslationParam(const QString &key)
-{
-    return key.startsWith(QLatin1String("_x_tr_"));
-}
-
-// "example.com" -> "example-com", "my-site.org" -> "my--site-org"
-QString encodeHost(const QString &host)
-{
-    QString out = host;
-    out.replace(QLatin1Char('-'), QStringLiteral("--"));
-    out.replace(QLatin1Char('.'), QLatin1Char('-'));
-    return out;
-}
-
-QString decodeHost(const QString &encoded)
-{
-    const QString marker = QStringLiteral("\x01");
-    QString out = encoded;
-    out.replace(QStringLiteral("--"), marker);
-    out.replace(QLatin1Char('-'), QLatin1Char('.'));
-    out.replace(marker, QStringLiteral("-"));
-    return out;
-}
-} // namespace
 
 const QList<Language> &languages()
 {
@@ -74,60 +48,128 @@ QString languageName(const QString &code)
     return code;
 }
 
-QUrl translatedUrl(const QUrl &original, const QString &targetLanguage)
+QUrl endpointUrl(const QString &targetLanguage)
 {
-    if (!isSupportedLanguage(targetLanguage)) return {};
-    if (original.scheme().toLower() != QLatin1String("https") || original.host().isEmpty()
-        || (original.port() != -1 && original.port() != 443)
-        || isTranslatedUrl(original)) {
-        return {};
-    }
-
-    const QString host = QString::fromLatin1(QUrl::toAce(original.host().toLower()));
-    if (host.isEmpty()) return {};
-
-    QUrl result;
-    result.setScheme(QStringLiteral("https"));
-    result.setHost(encodeHost(host) + ProxySuffix);
-    result.setPath(original.path(QUrl::FullyEncoded), QUrl::StrictMode);
-
-    QUrlQuery query(original.query(QUrl::FullyEncoded));
-    query.addQueryItem(QStringLiteral("_x_tr_sl"), QStringLiteral("auto"));
-    query.addQueryItem(QStringLiteral("_x_tr_tl"), targetLanguage);
-    query.addQueryItem(QStringLiteral("_x_tr_hl"), targetLanguage);
-    query.addQueryItem(QStringLiteral("_x_tr_pto"), QStringLiteral("wapp"));
-    result.setQuery(query);
-    if (original.hasFragment()) result.setFragment(original.fragment(QUrl::FullyEncoded), QUrl::StrictMode);
-    return result.isValid() ? result : QUrl();
+    QUrl url(QStringLiteral("https://translate.googleapis.com/translate_a/single"));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("client"), QStringLiteral("gtx"));
+    query.addQueryItem(QStringLiteral("sl"), QStringLiteral("auto"));
+    query.addQueryItem(QStringLiteral("tl"), targetLanguage);
+    query.addQueryItem(QStringLiteral("dt"), QStringLiteral("t"));
+    query.addQueryItem(QStringLiteral("ie"), QStringLiteral("UTF-8"));
+    query.addQueryItem(QStringLiteral("oe"), QStringLiteral("UTF-8"));
+    url.setQuery(query);
+    return url;
 }
 
-bool isTranslatedUrl(const QUrl &url)
+QList<QList<int>> makeBatches(const QStringList &texts, int maxChars, int maxItems)
 {
-    return url.scheme().toLower() == QLatin1String("https")
-        && url.host().toLower().endsWith(ProxySuffix);
+    QList<QList<int>> batches;
+    QList<int> current;
+    int chars = 0;
+    for (int i = 0; i < texts.size(); ++i) {
+        const int size = static_cast<int>(texts.at(i).size()) + 1;  // + the newline separator
+        if (!current.isEmpty() && (chars + size > maxChars || current.size() >= maxItems)) {
+            batches.append(current);
+            current.clear();
+            chars = 0;
+        }
+        current.append(i);
+        chars += size;
+    }
+    if (!current.isEmpty()) batches.append(current);
+    return batches;
 }
 
-QUrl originalUrl(const QUrl &translated)
+QByteArray requestBody(const QStringList &texts)
 {
-    if (!isTranslatedUrl(translated)) return {};
-    const QString host = translated.host().toLower();
-    const QString encoded = host.left(host.size() - ProxySuffix.size());
-    if (encoded.isEmpty()) return {};
+    return "q=" + QUrl::toPercentEncoding(texts.join(QLatin1Char('\n')));
+}
 
-    QUrl result;
-    result.setScheme(QStringLiteral("https"));
-    result.setHost(decodeHost(encoded));
-    result.setPath(translated.path(QUrl::FullyEncoded), QUrl::StrictMode);
+std::optional<QStringList> splitTranslation(const QByteArray &response, qsizetype expected,
+                                            QString *detectedLanguage)
+{
+    const QJsonDocument document = QJsonDocument::fromJson(response);
+    if (!document.isArray()) return std::nullopt;
+    const QJsonArray root = document.array();
+    const QJsonArray segments = root.at(0).toArray();
+    if (segments.isEmpty()) return std::nullopt;
 
-    QUrlQuery query(translated.query(QUrl::FullyEncoded));
-    const auto items = query.queryItems(QUrl::FullyEncoded);
-    QUrlQuery kept;
-    for (const auto &item : items) {
-        if (!isTranslationParam(item.first)) kept.addQueryItem(item.first, item.second);
+    QString joined;
+    for (const QJsonValue &segment : segments) {
+        joined += segment.toArray().at(0).toString();
     }
-    if (!kept.isEmpty()) result.setQuery(kept);
-    if (translated.hasFragment()) result.setFragment(translated.fragment(QUrl::FullyEncoded), QUrl::StrictMode);
-    return result.isValid() && !result.host().isEmpty() ? result : QUrl();
+    if (detectedLanguage) *detectedLanguage = root.at(2).toString();
+
+    QStringList lines = joined.split(QLatin1Char('\n'));
+    while (lines.size() > expected && lines.last().trimmed().isEmpty()) lines.removeLast();
+    if (lines.size() != expected) return std::nullopt;
+    for (QString &line : lines) line = line.trimmed();
+    return lines;
+}
+
+QString collectScript()
+{
+    return QStringLiteral(R"JS((function () {
+  var st = window.__dmuTr;
+  if (st) {  // translating again: restore first
+    for (var r = 0; r < st.nodes.length; r++) { if (st.nodes[r].isConnected) st.nodes[r].nodeValue = st.orig[r]; }
+    document.title = st.title;
+  }
+  var skip = {SCRIPT:1, STYLE:1, NOSCRIPT:1, TEXTAREA:1, CODE:1, PRE:1, SVG:1, CANVAS:1, IFRAME:1, OPTION:1, SELECT:1, INPUT:1};
+  var walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
+    acceptNode: function (n) {
+      var p = n.parentElement;
+      if (!p || skip[p.tagName] || p.isContentEditable || p.closest('[translate="no"],.notranslate')) return NodeFilter.FILTER_REJECT;
+      return /\p{L}/u.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    }
+  });
+  var nodes = [], orig = [], texts = [], total = 0;
+  while (walker.nextNode()) {
+    var n = walker.currentNode, t = n.nodeValue.replace(/\s+/g, ' ').trim();
+    if (!t) continue;
+    total += t.length;
+    if (total > %1 || nodes.length >= 4000) break;
+    nodes.push(n); orig.push(n.nodeValue); texts.push(t);
+  }
+  window.__dmuTr = { nodes: nodes, orig: orig, title: document.title };
+  return JSON.stringify({ title: document.title, texts: texts });
+})())JS").arg(MaximumPageChars);
+}
+
+QString applyScript(const QStringList &translations, const QString &title)
+{
+    const auto json = [](const QJsonValue &value) {
+        const QByteArray array = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+        return QString::fromUtf8(array.mid(1, array.size() - 2));
+    };
+    return QStringLiteral(R"JS((function (tr, title) {
+  var st = window.__dmuTr;
+  if (!st) return 0;
+  var count = 0;
+  for (var i = 0; i < st.nodes.length && i < tr.length; i++) {
+    var node = st.nodes[i];
+    if (!node.isConnected || !tr[i]) continue;
+    var o = st.orig[i], lead = o.match(/^\s*/)[0], trail = o.match(/\s*$/)[0];
+    node.nodeValue = lead + tr[i] + trail;
+    count++;
+  }
+  if (title) document.title = title;
+  return count;
+})(%1, %2))JS")
+        .arg(json(QJsonArray::fromStringList(translations)), json(title));
+}
+
+QString restoreScript()
+{
+    return QStringLiteral(R"JS((function () {
+  var st = window.__dmuTr;
+  if (!st) return 0;
+  for (var i = 0; i < st.nodes.length; i++) { if (st.nodes[i].isConnected) st.nodes[i].nodeValue = st.orig[i]; }
+  document.title = st.title;
+  window.__dmuTr = null;
+  return st.nodes.length;
+})())JS");
 }
 
 QString primaryLanguage(const QString &tag)

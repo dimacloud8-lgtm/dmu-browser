@@ -41,6 +41,21 @@ public:
     QUrl url() const;
     QString title() const;
     bool isInternal() const;
+
+    // In-page translation state of the current document (reset on navigation).
+    enum class TranslationState { Idle, Working, Done, Failed };
+    TranslationState translationState() const { return translation_; }
+    const QString &translationTarget() const { return translationTarget_; }
+    const QString &translationSource() const { return translationSource_; }
+    const QString &translationError() const { return translationError_; }
+    void setTranslation(TranslationState state, const QString &target = {},
+                        const QString &source = {}, const QString &error = {})
+    {
+        translation_ = state;
+        translationTarget_ = target;
+        translationSource_ = source;
+        translationError_ = error;
+    }
     bool isLoading() const { return loading_; }
 
     void zoomBy(double delta);
@@ -60,11 +75,14 @@ signals:
     void fullScreenToggled(bool on);
     void zoomChanged(double factor);
     void httpsLoadFailed(const QUrl &url);
-    void translationFailed(const QUrl &url, const QString &reason);
     void searchRequested(const QString &text);
     void translateRequested();
 
 private:
+    TranslationState translation_{TranslationState::Idle};
+    QString translationTarget_;
+    QString translationSource_;
+    QString translationError_;
     void buildFindBar(QWidget *container);
     void runFind(bool forward);
 

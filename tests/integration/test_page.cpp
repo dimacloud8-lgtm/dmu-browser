@@ -10,6 +10,11 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QEventLoop>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTimer>
 #include <QWebEngineLoadingInfo>
 #include <QWebEngineScript>
 #include <QWebEngineScriptCollection>
@@ -177,6 +182,68 @@ private slots:
                  qPrintable(QString("403 must not look like a connection failure (domain %1, code %2)")
                                 .arg(forbidden.first).arg(forbidden.second)));
         qInfo() << "refused:" << refused << "403:" << forbidden;
+    }
+
+    // The page-translation scripts work on a real DOM and restore it exactly.
+    void inPageTranslationRoundTrip()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    socket->readAll();
+                    const QByteArray body =
+                        "<html lang=\"en\"><head><title>My title</title></head><body>"
+                        "<h1>  Hello world </h1><p>Second <b>bold</b> text</p>"
+                        "<code>keep_me</code><span translate=\"no\">Brand</span>"
+                        "<p>12345</p><script>var x='skip me';</script></body></html>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: "
+                                  + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+
+        QWebEngineProfile profile;
+        QWebEnginePage page(&profile);
+        QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+        page.load(QUrl(QString("http://127.0.0.1:%1/").arg(server.serverPort())));
+        QVERIFY(loaded.wait(10000));
+
+        const auto run = [&page](const QString &script) {
+            QVariant result;
+            QEventLoop loop;
+            page.runJavaScript(script, QWebEngineScript::ApplicationWorld, [&](const QVariant &value) {
+                result = value;
+                loop.quit();
+            });
+            QTimer::singleShot(8000, &loop, &QEventLoop::quit);
+            loop.exec();
+            return result;
+        };
+
+        const QJsonObject collected =
+            QJsonDocument::fromJson(run(translate::collectScript()).toString().toUtf8()).object();
+        QStringList texts;
+        for (const QJsonValue &value : collected.value("texts").toArray()) texts << value.toString();
+        QCOMPARE(collected.value("title").toString(), QString("My title"));
+        QCOMPARE(texts, QStringList({"Hello world", "Second", "bold", "text"}));  // no code, script, number, translate=no
+
+        QStringList translated;
+        for (const QString &text : texts) translated << text.toUpper();
+        QCOMPARE(run(translate::applyScript(translated, "МІЙ ЗАГОЛОВОК")).toInt(), 4);
+        QCOMPARE(page.title(), QString("МІЙ ЗАГОЛОВОК"));
+        QCOMPARE(run("document.querySelector('h1').textContent").toString(), QString("  HELLO WORLD "));  // spaces kept
+        QCOMPARE(run("document.querySelector('code').textContent").toString(), QString("keep_me"));
+        QCOMPARE(run("document.querySelector('[translate=no]').textContent").toString(), QString("Brand"));
+
+        QCOMPARE(run(translate::restoreScript()).toInt(), 4);
+        QCOMPARE(page.title(), QString("My title"));
+        QCOMPARE(run("document.querySelector('h1').textContent").toString(), QString("  Hello world "));
+        QCOMPARE(run("document.body.innerText.includes('HELLO')").toBool(), false);
+        // Nothing left to restore a second time.
+        QCOMPARE(run(translate::restoreScript()).toInt(), 0);
     }
 };
 

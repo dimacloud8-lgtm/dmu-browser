@@ -12,11 +12,15 @@
 #include "data/url_record_store.h"
 #include "data/zoom_store.h"
 #include "net/filter_interceptor.h"
+#include "net/text_translator.h"
 #include "net/tor_manager.h"
 #include "ui/start_page.h"
 
 #include <QFile>
+#include <QNetworkAccessManager>
 #include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -25,6 +29,63 @@
 #include <thread>
 
 using namespace dmu;
+
+
+// Stands in for translate.googleapis.com: answers with the lines upper-cased.
+struct MockTranslateServer {
+    enum Mode { Normal, MergeLines, TooManyRequests };
+    QTcpServer server;
+    Mode mode{Normal};
+    int requests{0};
+
+    MockTranslateServer()
+    {
+        server.listen(QHostAddress::LocalHost);
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { handle(socket); });
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+    }
+    QUrl endpoint() const { return QUrl(QString("http://127.0.0.1:%1/translate_a/single?tl=uk").arg(server.serverPort())); }
+
+    void handle(QTcpSocket *socket)
+    {
+        QByteArray data = socket->property("buffer").toByteArray() + socket->readAll();
+        socket->setProperty("buffer", data);
+        const qsizetype headerEnd = data.indexOf("\r\n\r\n");
+        if (headerEnd < 0) return;
+        const qsizetype lengthAt = data.toLower().indexOf("content-length:");
+        const int length = lengthAt < 0 ? 0 : data.mid(lengthAt + 15, data.indexOf("\r\n", lengthAt) - lengthAt - 15).trimmed().toInt();
+        if (data.size() < headerEnd + 4 + length) return;
+        socket->setProperty("buffer", QByteArray());
+        ++requests;
+
+        if (mode == TooManyRequests) {
+            socket->write("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+            return;
+        }
+        const QByteArray body = data.mid(headerEnd + 4);
+        const QString text = QUrl::fromPercentEncoding(body.mid(2));  // strip "q="
+        const QStringList lines = text.split('\n');
+        QString segments;
+        if (mode == MergeLines && lines.size() > 1) {  // a "translator" that glues the lines together
+            segments = "[\"" + lines.join(' ').toUpper() + "\",\"x\"]";
+        } else {
+            QStringList parts;
+            for (int i = 0; i < lines.size(); ++i) {
+                parts << "[\"" + lines.at(i).toUpper() + (i + 1 < lines.size() ? "\\n" : "") + "\",\"x\"]";
+            }
+            segments = parts.join(',');
+        }
+        const QByteArray json = ("[[" + segments + "],null,\"en\"]").toUtf8();
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                      + QByteArray::number(json.size()) + "\r\n\r\n" + json);
+        socket->disconnectFromHost();
+    }
+};
 
 class DmuTests : public QObject
 {
@@ -490,27 +551,54 @@ private slots:
     }
 
     // ---- page translation
-    void translateRoundTrip()
+    void translateBatches()
     {
-        const QUrl original("https://my-site.example.org/a/b?x=1&y=2#top");
-        const QUrl translated = translate::translatedUrl(original, "uk");
-        QVERIFY(translated.isValid());
-        QCOMPARE(translated.host(), QString("my--site-example-org.translate.goog"));
-        QVERIFY(translated.query().contains("_x_tr_tl=uk"));
-        QVERIFY(translated.query().contains("x=1&y=2"));
-        QVERIFY(translate::isTranslatedUrl(translated));
-        QCOMPARE(translate::originalUrl(translated), original);
+        QStringList texts;
+        for (int i = 0; i < 10; ++i) texts << QString(100, QChar('a' + i));
+        const auto batches = translate::makeBatches(texts, 350, 60);  // ~3 texts per batch
+        QCOMPARE(batches.size(), 4);
+        int seen = 0;
+        for (const auto &batch : batches) {
+            QVERIFY(batch.size() <= 3);
+            for (int index : batch) QCOMPARE(index, seen++);  // order kept, nothing lost
+        }
+        QCOMPARE(seen, 10);
+        QCOMPARE(translate::makeBatches(texts, 100000, 4).size(), 3);  // item limit
+        QVERIFY(translate::makeBatches({}, 100, 10).isEmpty());
+        QCOMPARE(translate::makeBatches({QString(500, 'x')}, 100, 10).size(), 1);  // oversized text goes alone
     }
-    void translateRejectsUnsupported()
+    void translateRequestFormat()
     {
-        QVERIFY(!translate::translatedUrl(QUrl("http://example.com"), "uk").isValid());
-        QVERIFY(!translate::translatedUrl(QUrl("https://example.com:8443"), "uk").isValid());
-        QVERIFY(!translate::translatedUrl(QUrl("https://example.com"), "xx").isValid());
-        QVERIFY(!translate::translatedUrl(QUrl("file:///etc/passwd"), "uk").isValid());
-        const QUrl once = translate::translatedUrl(QUrl("https://example.com"), "en");
-        QVERIFY(!translate::translatedUrl(once, "uk").isValid());  // no double translation
-        QVERIFY(!translate::originalUrl(QUrl("https://example.com")).isValid());
-        QVERIFY(!translate::originalUrl(QUrl("https://.translate.goog")).isValid());
+        QCOMPARE(translate::requestBody({"a b", "c&d"}), QByteArray("q=a%20b%0Ac%26d"));
+        const QUrl url = translate::endpointUrl("uk");
+        QCOMPARE(url.host(), QString("translate.googleapis.com"));
+        QVERIFY(url.query().contains("tl=uk"));
+        QVERIFY(url.query().contains("client=gtx"));
+    }
+    void translateSplitResponse()
+    {
+        QString detected;
+        // Google returns one segment per sentence; newlines stay inside the segments.
+        const QByteArray answer = QString::fromUtf8(
+            "[[[\"Привіт\\n\",\"Hello\\n\",null,null,3],[\"Світ. Як справи?\",\"World. How are you?\",null,null,3]],null,\"en\"]").toUtf8();
+        const auto lines = translate::splitTranslation(answer, 2, &detected);
+        QVERIFY(lines.has_value());
+        QCOMPARE(*lines, QStringList({"Привіт", "Світ. Як справи?"}));
+        QCOMPARE(detected, QString("en"));
+        QVERIFY(!translate::splitTranslation(answer, 3).has_value());  // line count mismatch
+        QVERIFY(!translate::splitTranslation("not json", 1).has_value());
+        QVERIFY(!translate::splitTranslation("[]", 1).has_value());
+        // A trailing empty line is tolerated.
+        const auto trailing = translate::splitTranslation(R"json([[["a\nb\n","x"]],null,"de"])json", 2);
+        QVERIFY(trailing.has_value());
+    }
+    void translateScriptsAreWellFormed()
+    {
+        const QString apply = translate::applyScript({"x \"quoted\"", "</script>"}, "T</script>");
+        QVERIFY(apply.contains("\\\"quoted\\\""));
+        QVERIFY(translate::collectScript().contains("__dmuTr"));
+        QVERIFY(translate::restoreScript().contains("__dmuTr"));
+        QVERIFY(!translate::collectScript().contains("%1"));  // placeholder substituted
     }
     void translateLanguageDetection()
     {
@@ -749,6 +837,50 @@ private slots:
         QVERIFY2(store.installArchive(work.filePath("ext.zip"), &error), qPrintable(error));
         QCOMPARE(store.extensions().first().id, QString("zipped"));
         QVERIFY(!store.installArchive(work.filePath("nope.zip"), &error));
+    }
+
+    void textTranslatorTranslatesBatches()
+    {
+        MockTranslateServer mock;
+        QNetworkAccessManager network;
+        TextTranslator translator(&network, nullptr, mock.endpoint());
+        QSignalSpy done(&translator, &TextTranslator::finished);
+        translator.start({"hello", "world", "foo bar"}, "uk");
+        QVERIFY(done.wait(8000));
+        QCOMPARE(done.first().at(0).toStringList(), QStringList({"HELLO", "WORLD", "FOO BAR"}));
+        QCOMPARE(done.first().at(1).toString(), QString("en"));
+        QCOMPARE(mock.requests, 1);  // three short texts travel in one request
+    }
+    void textTranslatorSplitsMergedAnswers()
+    {
+        MockTranslateServer mock;
+        mock.mode = MockTranslateServer::MergeLines;
+        QNetworkAccessManager network;
+        TextTranslator translator(&network, nullptr, mock.endpoint());
+        QSignalSpy done(&translator, &TextTranslator::finished);
+        translator.start({"a", "b", "c", "d"}, "uk");
+        QVERIFY(done.wait(8000));
+        QCOMPARE(done.first().at(0).toStringList(), QStringList({"A", "B", "C", "D"}));
+        QVERIFY(mock.requests > 1);  // the batch was halved until the answers matched
+    }
+    void textTranslatorReportsRateLimit()
+    {
+        MockTranslateServer mock;
+        mock.mode = MockTranslateServer::TooManyRequests;
+        QNetworkAccessManager network;
+        TextTranslator translator(&network, nullptr, mock.endpoint());
+        QSignalSpy failed(&translator, &TextTranslator::failed);
+        translator.start({"hello"}, "uk");
+        QVERIFY(failed.wait(8000));
+        QVERIFY(failed.first().first().toString().contains("429"));
+    }
+    void textTranslatorEmptyInput()
+    {
+        QNetworkAccessManager network;
+        TextTranslator translator(&network);
+        QSignalSpy done(&translator, &TextTranslator::finished);
+        translator.start({}, "uk");
+        QCOMPARE(done.size(), 1);
     }
 
 };

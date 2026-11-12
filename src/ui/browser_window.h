@@ -25,6 +25,7 @@ class QToolButton;
 class QWebEngineProfile;
 
 class QFrame;
+class QNetworkAccessManager;
 class QPushButton;
 
 namespace dmu {
@@ -75,6 +76,7 @@ private:
     void reopenClosedTab();
     void showTabMenu(int index, const QPoint &globalPos);
     void setupTranslateBar(QWidget *parent);
+    QNetworkAccessManager *translateNetwork();
     void translateTab(BrowserTab *tab, const QString &language);
     void showOriginal(BrowserTab *tab);
     void refreshTranslateBar();
@@ -148,6 +150,7 @@ private:
     QLabel *securityLabel_{};
     QLabel *blockedLabel_{};
     QLabel *torStatusLabel_{};
+    QNetworkAccessManager *translateNetwork_{};
     QFrame *translateBar_{};
     QLabel *translateLabel_{};
     QPushButton *translateAction_{};

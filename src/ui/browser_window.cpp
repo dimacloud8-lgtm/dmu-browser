@@ -10,6 +10,7 @@
 #include "net/filter_interceptor.h"
 #include "extensions/extension_store.h"
 #include "ui/extensions_dialog.h"
+#include "net/text_translator.h"
 #include "net/tor_manager.h"
 #include "security/password_vault.h"
 #include "browser_tab.h"
@@ -41,6 +42,9 @@
 #include <QWebEngineScriptCollection>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <QJsonDocument>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QMenu>
 #include <QPointer>
 #include <QMessageBox>
@@ -329,7 +333,7 @@ void BrowserWindow::setupToolbar()
             menu->clear();
             BrowserTab *tab = currentTab();
             if (!tab) return;
-            if (translate::isTranslatedUrl(tab->url())) {
+            if (tab->translationState() == BrowserTab::TranslationState::Done) {
                 menu->addAction(QStringLiteral("Показати оригінал"), this, [this, tab] { showOriginal(tab); });
                 menu->addSeparator();
             }
@@ -340,7 +344,7 @@ void BrowserWindow::setupToolbar()
                 other->addAction(language.name, this, [this, tab, code = language.code] { translateTab(tab, code); });
             }
             menu->addSeparator();
-            menu->addAction(QStringLiteral("Переклад виконує Google Translate"))->setEnabled(false);
+            menu->addAction(QStringLiteral("Текст сторінки надсилається в Google Translate"))->setEnabled(false);
         });
     }
     bookmarkButton_ = makeButton(QStringLiteral("☆"), QStringLiteral("Додати в закладки (Ctrl+D)"));
@@ -537,11 +541,7 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (ok) offerTranslation(tab);
         if (tab == currentTab()) refreshTranslateBar();
     });
-    connect(tab, &BrowserTab::translationFailed, this, [this, tab](const QUrl &, const QString &) {
-        // The translation proxy answered with an error (many sites block it).
-        statusBar()->showMessage(QStringLiteral(
-            "Не вдалося перекласти сторінку: сайт або Google Translate відмовили. "
-            "Натисніть 🌐 → «Показати оригінал»."), 15000);
+    connect(tab->view(), &QWebEngineView::loadStarted, this, [this, tab] {
         if (tab == currentTab()) refreshTranslateBar();
     });
     connect(tab, &BrowserTab::httpsLoadFailed, this,
@@ -620,8 +620,15 @@ void BrowserWindow::setupTranslateBar(QWidget *parent)
     connect(translateAction_, &QPushButton::clicked, this, [this] {
         BrowserTab *tab = currentTab();
         if (!tab) return;
-        if (translate::isTranslatedUrl(tab->url())) showOriginal(tab);
-        else translateTab(tab, settings_.translateTarget);
+        switch (tab->translationState()) {
+        case BrowserTab::TranslationState::Working: break;
+        case BrowserTab::TranslationState::Done: showOriginal(tab); break;
+        case BrowserTab::TranslationState::Failed:
+            translateTab(tab, tab->translationTarget().isEmpty() ? settings_.translateTarget
+                                                                 : tab->translationTarget());
+            break;
+        case BrowserTab::TranslationState::Idle: translateTab(tab, settings_.translateTarget); break;
+        }
     });
     connect(translateNever_, &QPushButton::clicked, this, [this] {
         if (BrowserTab *tab = currentTab()) translateNeverHosts_.append(tab->url().host().toLower());
@@ -634,47 +641,143 @@ void BrowserWindow::setupTranslateBar(QWidget *parent)
     });
 }
 
+QNetworkAccessManager *BrowserWindow::translateNetwork()
+{
+    if (!translateNetwork_) {
+        translateNetwork_ = new QNetworkAccessManager(this);
+        QString host;
+        quint16 port = 0;
+        if (options_.tor && splitSocksEndpoint(options_.socksEndpoint, &host, &port)) {
+            // Tor window: the translation traffic must also go through Tor.
+            QNetworkProxy proxy(QNetworkProxy::Socks5Proxy, host, port);
+            proxy.setCapabilities(QNetworkProxy::HostNameLookupCapability | QNetworkProxy::TunnelingCapability);
+            translateNetwork_->setProxy(proxy);
+        }
+    }
+    return translateNetwork_;
+}
+
 void BrowserWindow::translateTab(BrowserTab *tab, const QString &language)
 {
-    if (!tab) return;
-    const QUrl translated = translate::translatedUrl(tab->url(), language);
-    if (!translated.isValid()) {
-        statusBar()->showMessage(QStringLiteral(
-            "Переклад доступний лише для https-сторінок зі стандартним портом, які ще не перекладені."), 7000);
+    using State = BrowserTab::TranslationState;
+    if (!tab || tab->isInternal() || tab->translationState() == State::Working) return;
+    const QString scheme = tab->url().scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) {
+        statusBar()->showMessage(QStringLiteral("Переклад доступний лише для веб-сторінок http(s)."), 6000);
         return;
     }
+
+    const QUrl pageUrl = tab->url();
+    tab->setTranslation(State::Working, language);
     offerTab_.clear();
-    tab->load(translated);
+    refreshTranslateBar();
+
+    QPointer<BrowserTab> guard(tab);
+    const auto fail = [this, guard, language](const QString &reason) {
+        if (!guard) return;
+        guard->setTranslation(State::Failed, language, {}, reason);
+        if (guard == currentTab()) refreshTranslateBar();
+    };
+
+    tab->page()->runJavaScript(translate::collectScript(), QWebEngineScript::ApplicationWorld,
+        [this, guard, language, pageUrl, fail](const QVariant &value) {
+            if (!guard || guard->url() != pageUrl) return;  // the user navigated away
+            const QJsonObject object = QJsonDocument::fromJson(value.toString().toUtf8()).object();
+            QStringList texts;
+            for (const QJsonValue &item : object.value("texts").toArray()) texts << item.toString();
+            const QString title = object.value("title").toString();
+            const bool hasTitle = !title.trimmed().isEmpty();
+            if (hasTitle) texts << title;
+            if (texts.isEmpty()) {
+                fail(QStringLiteral("На сторінці немає тексту для перекладу."));
+                return;
+            }
+
+            auto *translator = new TextTranslator(translateNetwork(), this);
+            connect(translator, &TextTranslator::failed, this, [translator, fail](const QString &reason) {
+                translator->deleteLater();
+                fail(reason);
+            });
+            connect(translator, &TextTranslator::finished, this,
+                [this, translator, guard, language, pageUrl, hasTitle, fail](const QStringList &out, const QString &source) {
+                    translator->deleteLater();
+                    if (!guard || guard->url() != pageUrl
+                        || guard->translationState() != State::Working) {
+                        return;
+                    }
+                    QStringList nodes = out;
+                    const QString newTitle = hasTitle ? nodes.takeLast() : QString();
+                    guard->page()->runJavaScript(translate::applyScript(nodes, newTitle),
+                        QWebEngineScript::ApplicationWorld,
+                        [this, guard, language, source, fail](const QVariant &applied) {
+                            if (!guard) return;
+                            if (applied.toInt() <= 0) {
+                                fail(QStringLiteral("Не вдалося застосувати переклад до сторінки."));
+                                return;
+                            }
+                            guard->setTranslation(State::Done, language, source);
+                            if (guard == currentTab()) refreshTranslateBar();
+                        });
+                });
+            translator->start(texts, language);
+        });
 }
 
 void BrowserWindow::showOriginal(BrowserTab *tab)
 {
     if (!tab) return;
-    const QUrl original = translate::originalUrl(tab->url());
-    if (original.isValid()) tab->load(original);
+    QPointer<BrowserTab> guard(tab);
+    tab->page()->runJavaScript(translate::restoreScript(), QWebEngineScript::ApplicationWorld,
+        [this, guard](const QVariant &) {
+            if (!guard) return;
+            guard->setTranslation(BrowserTab::TranslationState::Idle);
+            if (guard == currentTab()) refreshTranslateBar();
+        });
 }
 
 void BrowserWindow::refreshTranslateBar()
 {
+    using State = BrowserTab::TranslationState;
     BrowserTab *tab = currentTab();
     if (!tab || tab->isInternal()) {
         translateBar_->hide();
         return;
     }
-    if (translate::isTranslatedUrl(tab->url())) {
-        const QString code = QUrlQuery(tab->url()).queryItemValue(QStringLiteral("_x_tr_tl"));
-        translateLabel_->setText(QStringLiteral("Сторінку перекладено на «%1» (Google Translate).")
-                                     .arg(translate::languageName(code)));
+    const QString target = translate::languageName(
+        tab->translationTarget().isEmpty() ? settings_.translateTarget : tab->translationTarget());
+
+    switch (tab->translationState()) {
+    case State::Working:
+        translateLabel_->setText(QStringLiteral("Переклад на «%1»…").arg(target));
+        translateAction_->hide();
+        translateNever_->hide();
+        translateBar_->show();
+        return;
+    case State::Done: {
+        const QString source = tab->translationSource().isEmpty()
+            ? QString() : QStringLiteral(" з «%1»").arg(translate::languageName(tab->translationSource()));
+        translateLabel_->setText(QStringLiteral("Сторінку перекладено%1 на «%2» (Google Translate).").arg(source, target));
         translateAction_->setText(QStringLiteral("Показати оригінал"));
+        translateAction_->show();
         translateNever_->hide();
         translateBar_->show();
         return;
     }
+    case State::Failed:
+        translateLabel_->setText(QStringLiteral("Не вдалося перекласти: %1").arg(tab->translationError()));
+        translateAction_->setText(QStringLiteral("Спробувати ще"));
+        translateAction_->show();
+        translateNever_->hide();
+        translateBar_->show();
+        return;
+    case State::Idle:
+        break;
+    }
     if (offerTab_ == tab && offerPageUrl_ == tab->url()) {
-        translateLabel_->setText(QStringLiteral("Мова сторінки: «%1». Перекласти на «%2»? Адреса сторінки буде надіслана в Google Translate.")
-                                     .arg(translate::languageName(translate::primaryLanguage(offerLanguage_)),
-                                          translate::languageName(settings_.translateTarget)));
+        translateLabel_->setText(QStringLiteral("Мова сторінки: «%1». Перекласти на «%2»? Текст сторінки буде надіслано в Google Translate.")
+                                     .arg(translate::languageName(translate::primaryLanguage(offerLanguage_)), target));
         translateAction_->setText(QStringLiteral("Перекласти"));
+        translateAction_->show();
         translateNever_->show();
         translateBar_->show();
         return;
@@ -684,10 +787,13 @@ void BrowserWindow::refreshTranslateBar()
 
 void BrowserWindow::offerTranslation(BrowserTab *tab)
 {
-    if (!tab || !settings_.translateOffer || options_.tor || tab->isInternal()) return;
+    if (!tab || !settings_.translateOffer || options_.tor || tab->isInternal()
+        || tab->translationState() != BrowserTab::TranslationState::Idle) {
+        return;
+    }
     const QUrl pageUrl = tab->url();
-    if (translate::isTranslatedUrl(pageUrl)
-        || !translate::translatedUrl(pageUrl, settings_.translateTarget).isValid()
+    const QString scheme = pageUrl.scheme().toLower();
+    if ((scheme != QLatin1String("http") && scheme != QLatin1String("https"))
         || translateNeverHosts_.contains(pageUrl.host().toLower())) {
         return;
     }

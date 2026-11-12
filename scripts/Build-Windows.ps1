@@ -102,6 +102,17 @@ if ($crtDir) {
 # Налагоджувальні QML-плагіни користувачам не потрібні.
 Remove-Item -LiteralPath (Join-Path $stage "qmltooling") -Recurse -Force -ErrorAction SilentlyContinue
 
+# Переклад сторінок іде через QtNetwork (HTTPS): потрібен плагін tls.
+if (-not (Test-Path -LiteralPath (Join-Path $stage "tls"))) {
+    $qtTls = Join-Path $QtCMakePrefix "plugins\tls"
+    if (Test-Path -LiteralPath $qtTls) {
+        Copy-Item -LiteralPath $qtTls -Destination (Join-Path $stage "tls") -Recurse
+        Write-Host "Плагін tls додано з Qt."
+    } else {
+        Write-Warning "Плагін tls не знайдено: переклад сторінок (HTTPS у QtNetwork) може не працювати."
+    }
+}
+
 foreach ($required in @("QtWebEngineProcess.exe", "Qt6WebEngineCore.dll", "Qt6Widgets.dll")) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $required))) {
         Fail "У пакеті відсутній ${required}: розгортання Qt неповне."
