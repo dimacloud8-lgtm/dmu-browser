@@ -1,6 +1,7 @@
 #include "core/app_info.h"
 #include "core/file_utils.h"
 #include "core/instance_channel.h"
+#include "ui/theme.h"
 #include "core/launch_options.h"
 #include "core/policy.h"
 #include "ui/browser_window.h"
@@ -59,6 +60,7 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName(dmu::appName());
     QCoreApplication::setOrganizationName(QStringLiteral("DMU"));
     QCoreApplication::setApplicationVersion(dmu::appVersion());
+    dmu::theme::initialize();
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dmu.png")));
 
     const dmu::PolicyLoadResult loaded = dmu::loadPolicy(dmu::defaultPolicyPath());

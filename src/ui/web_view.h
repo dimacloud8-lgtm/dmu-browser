@@ -14,16 +14,19 @@ public:
     using QWebEngineView::QWebEngineView;
 
     void setTranslateAvailable(bool available) { translateAvailable_ = available; }
+    void setSplitLinkAvailable(bool available) { splitLinkAvailable_ = available; }
 
 signals:
     void searchRequested(const QString &text);
     void translateRequested();
+    void splitLinkRequested(const QUrl &url);
 
 protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
     bool translateAvailable_{false};
+    bool splitLinkAvailable_{false};
 };
 
 } // namespace dmu

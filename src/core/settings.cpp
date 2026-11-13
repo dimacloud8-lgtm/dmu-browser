@@ -5,6 +5,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSettings>
 
 namespace dmu {
@@ -44,10 +45,21 @@ Settings loadSettings(const QString &path)
     s.translateTarget = store.value("translateTarget", defaults.translateTarget).toString();
     s.translateOffer = store.value("translateOffer", defaults.translateOffer).toBool();
     s.extensionsEnabled = store.value("extensionsEnabled", defaults.extensionsEnabled).toBool();
+    s.themeMode = store.value("themeMode", defaults.themeMode).toString();
+    s.accentColor = store.value("accentColor", defaults.accentColor).toString();
+    s.backgroundImage = store.value("backgroundImage", defaults.backgroundImage).toString();
+    s.accentFromImage = store.value("accentFromImage", defaults.accentFromImage).toBool();
 
     if (!s.homepage.isEmpty() && url::fromUserInput(s.homepage, {}).isEmpty()) {
         s.homepage.clear();
     }
+    if (s.themeMode != QLatin1String("light") && s.themeMode != QLatin1String("dark")) {
+        s.themeMode = defaults.themeMode;
+    }
+    static const QRegularExpression hexColor(QStringLiteral("^#[0-9a-fA-F]{6}$"));
+    if (!hexColor.match(s.accentColor).hasMatch()) s.accentColor = defaults.accentColor;
+    if (!s.backgroundImage.isEmpty() && !QFileInfo::exists(s.backgroundImage)) s.backgroundImage.clear();
+    if (s.backgroundImage.isEmpty()) s.accentFromImage = false;
     if (!translate::isSupportedLanguage(s.translateTarget)) s.translateTarget = defaults.translateTarget;
     if (!url::isValidSearchTemplate(s.searchEngine)) {
         s.searchEngine = defaults.searchEngine;
@@ -72,6 +84,10 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("translateTarget", s.translateTarget);
     store.setValue("translateOffer", s.translateOffer);
     store.setValue("extensionsEnabled", s.extensionsEnabled);
+    store.setValue("themeMode", s.themeMode);
+    store.setValue("accentColor", s.accentColor);
+    store.setValue("backgroundImage", s.backgroundImage);
+    store.setValue("accentFromImage", s.accentFromImage);
     store.setValue("webglEnabled", s.webglEnabled);
     store.sync();
     return store.status() == QSettings::NoError;

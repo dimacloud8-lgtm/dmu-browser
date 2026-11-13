@@ -9,6 +9,11 @@
 #include "net/download_manager.h"
 #include "net/filter_interceptor.h"
 #include "extensions/extension_store.h"
+#include "ui/appearance_dialog.h"
+#include "ui/theme.h"
+#include "ui/page_capture.h"
+#include "ui/region_selector.h"
+#include "ui/screenshot_dialog.h"
 #include "ui/extensions_dialog.h"
 #include "net/text_translator.h"
 #include "net/tor_manager.h"
@@ -45,6 +50,7 @@
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
+#include <QCursor>
 #include <QMenu>
 #include <QPointer>
 #include <QMessageBox>
@@ -108,6 +114,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
 {
     userSettings_ = loadSettings(dataRoot_ + QStringLiteral("/settings.ini"));
     settings_ = applyPolicy(userSettings_, policy_);
+    theme::apply(settings_);
     recordHistory_ = !options_.isEphemeral() && policy_.allowHistory
         && !settings_.clearDataOnExit;
 
@@ -154,6 +161,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         updateBookmarkButton();
         updateWindowTitle();
         refreshTranslateBar();
+        if (splitButton_) splitButton_->setChecked(currentTab() && currentTab()->isSplit());
         scheduleSessionSave();
     });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &BrowserWindow::closeTab);
@@ -347,6 +355,8 @@ void BrowserWindow::setupToolbar()
             menu->addAction(QStringLiteral("Текст сторінки надсилається в Google Translate"))->setEnabled(false);
         });
     }
+    splitButton_ = makeButton(QStringLiteral("◫"), QStringLiteral("Розділений екран (Ctrl+Shift+2)"));
+    splitButton_->setCheckable(true);
     bookmarkButton_ = makeButton(QStringLiteral("☆"), QStringLiteral("Додати в закладки (Ctrl+D)"));
     auto *menuButton = makeButton(QStringLiteral("☰"), QStringLiteral("Меню"));
     menuButton->setPopupMode(QToolButton::InstantPopup);
@@ -366,6 +376,7 @@ void BrowserWindow::setupToolbar()
     });
     connect(homeButton, &QToolButton::clicked, this, [this] { goHome(currentTab()); });
     connect(bookmarkButton_, &QToolButton::clicked, this, &BrowserWindow::toggleBookmark);
+    connect(splitButton_, &QToolButton::clicked, this, &BrowserWindow::toggleSplitScreen);
     connect(address_, &QLineEdit::returnPressed, this, &BrowserWindow::navigateFromAddressBar);
     connect(completer_, qOverload<const QString &>(&QCompleter::activated), this,
             [this](const QString &) { navigateFromAddressBar(); });
@@ -396,6 +407,9 @@ void BrowserWindow::setupActions()
     createAction({}, QKeySequence(Qt::CTRL | Qt::Key_H), [this] { showLibrary(1); });
     add(createAction("Завантаження…", QKeySequence(Qt::CTRL | Qt::Key_J),
                      [this] { showDownloads(); }));
+    add(createAction("Розділений екран", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_2), [this] { toggleSplitScreen(); }));
+    add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
+    add(createAction("Оформлення…", {}, [this] { openAppearance(); }));
     add(createAction("Розширення…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), [this] { showExtensions(); }));
     vaultAction_ = add(createAction("Паролі…", {}, [this] { showPasswordVault(); }));
     vaultAction_->setEnabled(policy_.allowPasswordVault && PasswordVault::isSupported());
@@ -507,6 +521,10 @@ BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startP
     };
 
     auto *tab = new BrowserTab(services, tabs_);
+    tab->setAddressResolver([this](const QString &text) { return url::fromUserInput(text, settings_.searchEngine); });
+    connect(tab, &BrowserTab::splitStateChanged, this, [this, tab](bool open) {
+        if (tab == currentTab()) splitButton_->setChecked(open);
+    });
     wireTab(tab);
     const int index = tabs_->addTab(tab, tabLabel({}));
     if (!background) tabs_->setCurrentIndex(index);
@@ -892,6 +910,10 @@ void BrowserWindow::showStartPage(BrowserTab *tab)
         if (model.shortcuts.size() >= StartShortcuts) break;
         model.shortcuts.append({record.title, record.url});
     }
+    model.explicitScheme = settings_.themeMode != QLatin1String("system");
+    model.dark = theme::effectiveDark(settings_.themeMode);
+    model.accent = theme::effectiveAccent(settings_).name();
+    model.backgroundDataUrl = theme::backgroundDataUrl(settings_.backgroundImage);
     tab->showInternalHtml(buildStartPageHtml(model));
 }
 
@@ -1078,6 +1100,93 @@ void BrowserWindow::openSettings()
     statusBar()->showMessage(
         QStringLiteral("Налаштування збережено. Зміна «очищення при виході» діє після перезапуску."),
         StatusTimeoutMs);
+}
+
+void BrowserWindow::showScreenshot(const QPixmap &image, const QString &note)
+{
+    if (image.isNull()) {
+        statusBar()->showMessage(QStringLiteral("Не вдалося зробити знімок."), StatusTimeoutMs);
+        return;
+    }
+    ScreenshotDialog dialog(image, note, this);
+    dialog.exec();
+}
+
+void BrowserWindow::captureScreenshot()
+{
+    BrowserTab *tab = currentTab();
+    if (!tab) return;
+
+    QMenu menu(this);
+    QAction *visible = menu.addAction(QStringLiteral("Видима область"));
+    QAction *region = menu.addAction(QStringLiteral("Вибрана область"));
+    QAction *full = menu.addAction(QStringLiteral("Вся сторінка"));
+    QAction *chosen = menu.exec(QCursor::pos());
+    if (!chosen) return;
+
+    QWebEngineView *view = tab->view();
+    if (chosen == visible) {
+        showScreenshot(view->grab(), QString());
+    } else if (chosen == region) {
+        RegionSelector selector(view->grab(), this);
+        selector.move(view->mapToGlobal(QPoint(0, 0)));
+        if (selector.exec() == QDialog::Accepted) showScreenshot(selector.selection(), QString());
+    } else if (chosen == full) {
+        statusBar()->showMessage(QStringLiteral("Створення знімка всієї сторінки…"), 0);
+        auto *capture = new FullPageCapture(view, this);
+        connect(capture, &FullPageCapture::finished, this, [this, capture](const QPixmap &image, bool truncated) {
+            capture->deleteLater();
+            statusBar()->clearMessage();
+            showScreenshot(image, truncated ? QStringLiteral("сторінку обрізано на 16 000 пікселів") : QString());
+        });
+        connect(capture, &FullPageCapture::failed, this, [this, capture](const QString &reason) {
+            capture->deleteLater();
+            statusBar()->showMessage(QStringLiteral("Знімок не створено: %1").arg(reason), StatusTimeoutMs);
+        });
+        capture->start();
+    }
+}
+
+void BrowserWindow::toggleSplitScreen()
+{
+    BrowserTab *tab = currentTab();
+    if (!tab) return;
+    tab->toggleSplit();
+    splitButton_->setChecked(tab->isSplit());
+}
+
+void BrowserWindow::refreshStartPages()
+{
+    for (int i = 0; i < tabs_->count(); ++i) {
+        BrowserTab *tab = tabAt(i);
+        if (tab && tab->isInternal()) showStartPage(tab);
+    }
+}
+
+void BrowserWindow::previewAppearance(const Settings &appearance)
+{
+    settings_.themeMode = appearance.themeMode;
+    settings_.accentColor = appearance.accentColor;
+    settings_.backgroundImage = appearance.backgroundImage;
+    settings_.accentFromImage = appearance.accentFromImage;
+    theme::apply(settings_);
+    refreshStartPages();
+}
+
+void BrowserWindow::openAppearance()
+{
+    AppearanceDialog dialog(userSettings_, dataRoot_ + QStringLiteral("/theme/background.jpg"),
+                            [this](const Settings &s) { previewAppearance(s); }, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    userSettings_.themeMode = dialog.result().themeMode;
+    userSettings_.accentColor = dialog.result().accentColor;
+    userSettings_.backgroundImage = dialog.result().backgroundImage;
+    userSettings_.accentFromImage = dialog.result().accentFromImage;
+    previewAppearance(userSettings_);
+    if (!saveSettings(dataRoot_ + QStringLiteral("/settings.ini"), userSettings_)) {
+        QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Не вдалося зберегти оформлення."));
+    }
 }
 
 void BrowserWindow::clearBrowsingData()

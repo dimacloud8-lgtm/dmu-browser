@@ -7,6 +7,8 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLocale>
+#include <QMessageBox>
+#include <QShortcut>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QTableWidget>
@@ -53,7 +55,7 @@ DownloadsDialog::DownloadsDialog(DownloadManager *manager, QWidget *parent)
     table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     table_->setColumnWidth(1, 160);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table_->setSelectionMode(QAbstractItemView::SingleSelection);
+    table_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     layout->addWidget(table_);
 
@@ -62,10 +64,12 @@ DownloadsDialog::DownloadsDialog(DownloadManager *manager, QWidget *parent)
     auto *cancel = new QPushButton(QStringLiteral("Скасувати"), this);
     auto *openFile = new QPushButton(QStringLiteral("Відкрити"), this);
     auto *openFolder = new QPushButton(QStringLiteral("Показати у папці"), this);
+    auto *removeFromList = new QPushButton(QStringLiteral("Видалити зі списку"), this);
+    auto *removeFromDisk = new QPushButton(QStringLiteral("Видалити з диска…"), this);
     auto *clear = new QPushButton(QStringLiteral("Очистити завершені"), this);
     for (auto *button : {pause, cancel, openFile, openFolder}) buttons->addWidget(button);
     buttons->addStretch(1);
-    buttons->addWidget(clear);
+    for (auto *button : {removeFromList, removeFromDisk, clear}) buttons->addWidget(button);
     layout->addLayout(buttons);
 
     connect(pause, &QPushButton::clicked, this, [this] {
@@ -77,6 +81,11 @@ DownloadsDialog::DownloadsDialog(DownloadManager *manager, QWidget *parent)
     connect(cancel, &QPushButton::clicked, this, [this] { manager_->cancel(selectedRow()); });
     connect(openFile, &QPushButton::clicked, this, [this] { openSelected(false); });
     connect(openFolder, &QPushButton::clicked, this, [this] { openSelected(true); });
+    connect(removeFromList, &QPushButton::clicked, this, [this] { removeSelected(false); });
+    connect(removeFromDisk, &QPushButton::clicked, this, [this] { removeSelected(true); });
+    auto *deleteKey = new QShortcut(QKeySequence::Delete, table_);
+    deleteKey->setContext(Qt::WidgetShortcut);
+    connect(deleteKey, &QShortcut::activated, this, [this] { removeSelected(false); });
     connect(clear, &QPushButton::clicked, manager_, &DownloadManager::clearFinished);
     connect(manager_, &DownloadManager::changed, this, &DownloadsDialog::refresh);
     refresh();
@@ -86,6 +95,31 @@ int DownloadsDialog::selectedRow() const
 {
     const int row = table_->currentRow();
     return (row >= 0 && row < manager_->records().size()) ? row : -1;
+}
+
+QList<int> DownloadsDialog::selectedRows() const
+{
+    QList<int> rows;
+    for (const QModelIndex &index : table_->selectionModel()->selectedRows()) {
+        if (index.row() >= 0 && index.row() < manager_->records().size()) rows.append(index.row());
+    }
+    return rows;
+}
+
+void DownloadsDialog::removeSelected(bool deleteFiles)
+{
+    const QList<int> rows = selectedRows();
+    if (rows.isEmpty()) return;
+    if (deleteFiles) {
+        QStringList names;
+        for (const int row : rows.mid(0, 6)) names << manager_->records().at(row).fileName;
+        if (rows.size() > 6) names << QStringLiteral("… ще %1").arg(rows.size() - 6);
+        const auto answer = QMessageBox::warning(this, windowTitle(),
+            QStringLiteral("Видалити з диска безповоротно?\n\n• %1").arg(names.join(QStringLiteral("\n• "))),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) return;
+    }
+    manager_->remove(rows, deleteFiles);
 }
 
 void DownloadsDialog::openSelected(bool folder)

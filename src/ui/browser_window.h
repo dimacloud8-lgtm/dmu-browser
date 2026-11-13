@@ -5,6 +5,7 @@
 #include "core/settings.h"
 
 #include <QList>
+#include <QPixmap>
 #include <QPointer>
 #include <QMainWindow>
 #include <QUrl>
@@ -101,6 +102,12 @@ private:
     // settings / services
     void applySettings();
     void openSettings();
+    void openAppearance();
+    void toggleSplitScreen();
+    void captureScreenshot();
+    void showScreenshot(const QPixmap &image, const QString &note);
+    void previewAppearance(const Settings &appearance);
+    void refreshStartPages();
     void clearBrowsingData();
     void showPrivacyShield();
     void showAbout();
@@ -156,6 +163,7 @@ private:
     QPushButton *translateAction_{};
     QPushButton *translateNever_{};
     QToolButton *translateButton_{};
+    QToolButton *splitButton_{};
     QPointer<BrowserTab> offerTab_;
     QUrl offerPageUrl_;
     QString offerLanguage_;

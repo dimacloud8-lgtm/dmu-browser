@@ -3,6 +3,8 @@
 #include "core/app_info.h"
 #include "core/url_utils.h"
 
+#include <QColor>
+#include <QRegularExpression>
 #include <QUrlQuery>
 #include <QPair>
 
@@ -36,6 +38,38 @@ SearchForm parseSearchTemplate(const QString &searchTemplate)
 }
 
 QString escape(const QString &value) { return value.toHtmlEscaped(); }
+
+// Extra CSS for the chosen appearance. Only validated values reach the page.
+QString themeCss(const StartPageModel &model)
+{
+    static const QRegularExpression hexColor(QStringLiteral("^#[0-9a-fA-F]{6}$"));
+    static const QRegularExpression dataUrl(
+        QStringLiteral("^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$"));
+
+    QString css;
+    if (model.explicitScheme) {
+        css += model.dark
+            ? QStringLiteral(":root{color-scheme:dark;--bg:#16181c;--fg:#e8eaed;--card:#22252b;--line:#363a42}")
+            : QStringLiteral(":root{color-scheme:light;--bg:#f5f6f8;--fg:#1b1d21;--card:#fff;--line:#d9dce2}");
+    }
+    if (hexColor.match(model.accent).hasMatch()) {
+        const QColor accent(model.accent);
+        const bool lightAccent = (0.2126 * accent.redF() + 0.7152 * accent.greenF() + 0.0722 * accent.blueF()) > 0.6;
+        css += QStringLiteral(":root{--accent:%1}button,.badge{color:%2}")
+                   .arg(accent.name(), lightAccent ? QStringLiteral("#000") : QStringLiteral("#fff"));
+    }
+    if (dataUrl.match(model.backgroundDataUrl).hasMatch()) {
+        const bool darkCards = model.explicitScheme && model.dark;
+        css += QStringLiteral(
+            "body{background:linear-gradient(rgba(0,0,0,.25),rgba(0,0,0,.25)),url(%1) center/cover fixed no-repeat}"
+            "h1,footer{color:#fff;opacity:.95;text-shadow:0 1px 8px rgba(0,0,0,.65)}"
+            ".tile,input[type=search]{background:%2;color:%3}")
+                   .arg(model.backgroundDataUrl,
+                        darkCards ? QStringLiteral("rgba(20,22,26,.78)") : QStringLiteral("rgba(255,255,255,.84)"),
+                        darkCards ? QStringLiteral("#e8eaed") : QStringLiteral("#1b1d21"));
+    }
+    return css;
+}
 } // namespace
 
 QString buildStartPageHtml(const StartPageModel &model)
@@ -61,7 +95,7 @@ QString buildStartPageHtml(const StartPageModel &model)
         : QStringLiteral("<div class=badge>%1</div>").arg(escape(model.modeLabel));
 
     return QStringLiteral(R"(<!doctype html><html lang="uk"><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action https:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action https:">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DMU</title>
 <style>
@@ -83,13 +117,13 @@ border:1px solid var(--line);color:inherit;text-decoration:none}
 .tile span{font-size:13px;opacity:.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 footer{margin:auto 0 18px;padding-top:40px;font-size:12px;opacity:.55;text-align:center}
 .badge{margin:0 auto 18px;width:fit-content;padding:4px 14px;border-radius:14px;background:var(--accent);color:#fff;font-size:13px}
-</style>
+%8</style>
 <main>%1<h1>DMU</h1>
 <form action="%2" method="get">%3<input type="search" name="%4" placeholder="Пошук або адреса" autofocus autocomplete="off"><button>Знайти</button></form>
 <div class="tiles">%5</div></main>
 <footer>DMU Browser %6 · %7</footer></html>)")
         .arg(badge, escape(form.action), hidden, escape(form.field), tiles)
-        .arg(escape(appVersion()), escape(authorLine()));
+        .arg(escape(appVersion()), escape(authorLine()), themeCss(model));
 }
 
 } // namespace dmu

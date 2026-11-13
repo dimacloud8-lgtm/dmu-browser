@@ -51,7 +51,13 @@ qt_add_executable(DMU
     src/security/dpapi.cpp
     src/security/password_vault.cpp
     src/ui/browser_page.cpp
+    src/ui/appearance_dialog.cpp
     src/ui/browser_tab.cpp
+    src/ui/page_capture.cpp
+    src/ui/split_pane.cpp
+    src/ui/region_selector.cpp
+    src/ui/screenshot_dialog.cpp
+    src/ui/theme.cpp
     src/ui/extensions_dialog.cpp
     src/ui/web_view.cpp
     src/ui/web_view.h

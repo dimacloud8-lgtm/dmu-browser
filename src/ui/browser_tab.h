@@ -5,6 +5,7 @@
 #include <QIcon>
 #include <QUrl>
 #include <QWidget>
+#include <functional>
 
 class QLabel;
 class QLineEdit;
@@ -16,6 +17,7 @@ class QWebEngineView;
 namespace dmu {
 
 class PermissionPrompter;
+class SplitPane;
 
 struct TabServices {
     QWebEngineProfile *profile{};
@@ -64,6 +66,13 @@ public:
     void toggleDevTools();
     void printToPdf(const QString &path);
 
+    // Split screen: a second page next to the main one.
+    void setAddressResolver(std::function<QUrl(const QString &)> resolver) { resolver_ = std::move(resolver); }
+    void openSplit(const QUrl &url = {});
+    void closeSplit();
+    void toggleSplit();
+    bool isSplit() const { return pane_ != nullptr; }
+
 signals:
     void titleChanged(const QString &title);
     void urlChanged(const QUrl &url);
@@ -77,6 +86,7 @@ signals:
     void httpsLoadFailed(const QUrl &url);
     void searchRequested(const QString &text);
     void translateRequested();
+    void splitStateChanged(bool open);
 
 private:
     TranslationState translation_{TranslationState::Idle};
@@ -90,6 +100,10 @@ private:
     QWebEngineView *view_{};
     QWebEngineView *devToolsView_{};
     QSplitter *splitter_{};
+    QSplitter *contentSplitter_{};
+    SplitPane *pane_{};
+    TabServices services_;
+    std::function<QUrl(const QString &)> resolver_;
     QProgressBar *progress_{};
     QWidget *findBar_{};
     QLineEdit *findInput_{};

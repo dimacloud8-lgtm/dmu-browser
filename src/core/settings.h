@@ -22,6 +22,11 @@ struct Settings {
     QString translateTarget{QStringLiteral("uk")};  // language pages are translated into
     bool translateOffer{true};                      // suggest translating foreign pages
     bool extensionsEnabled{true};
+    // Appearance
+    QString themeMode{QStringLiteral("system")};   // system | light | dark
+    QString accentColor{QStringLiteral("#2f6df6")};  // #RRGGBB
+    QString backgroundImage;                       // copy inside the profile; empty = none
+    bool accentFromImage{false};                   // take the accent from the image
 };
 
 Settings loadSettings(const QString &path);

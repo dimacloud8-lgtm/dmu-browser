@@ -21,6 +21,7 @@
 #include <QProcess>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -881,6 +882,59 @@ private slots:
         QSignalSpy done(&translator, &TextTranslator::finished);
         translator.start({}, "uk");
         QCOMPARE(done.size(), 1);
+    }
+
+
+    void startPageAppearance()
+    {
+        StartPageModel plain;
+        const QString base = buildStartPageHtml(plain);
+        QVERIFY(base.contains("img-src data:"));
+        QVERIFY(!base.contains("url(data:"));
+
+        StartPageModel themed;
+        themed.explicitScheme = true;
+        themed.dark = true;
+        themed.accent = "#e5484d";
+        themed.backgroundDataUrl = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD=";
+        const QString html = buildStartPageHtml(themed);
+        QVERIFY(html.contains("color-scheme:dark"));
+        QVERIFY(html.contains("--accent:#e5484d"));
+        QVERIFY(html.contains("url(data:image/jpeg;base64,/9j/4AAQ"));
+
+        // Anything that is not a plain colour / base64 JPEG never reaches the CSS.
+        StartPageModel hostile;
+        hostile.accent = "red;}body{display:none";
+        hostile.backgroundDataUrl = "data:image/jpeg;base64,AAAA);}</style><script>alert(1)</script>";
+        const QString safe = buildStartPageHtml(hostile);
+        QVERIFY(!safe.contains("display:none"));
+        QVERIFY(!safe.contains("<script>alert"));
+        QVERIFY(!safe.contains("url(data:"));
+    }
+
+    void appearanceSettingsRoundTripAndValidation()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        Settings s;
+        s.themeMode = "dark";
+        s.accentColor = "#e5484d";
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QCOMPARE(loaded.themeMode, QString("dark"));
+        QCOMPARE(loaded.accentColor, QString("#e5484d"));
+
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("themeMode", "rainbow");
+        raw.setValue("accentColor", "red;}body{display:none");
+        raw.setValue("backgroundImage", "/definitely/missing.jpg");
+        raw.setValue("accentFromImage", true);
+        raw.sync();
+        const Settings bad = loadSettings(path);
+        QCOMPARE(bad.themeMode, QString("system"));
+        QCOMPARE(bad.accentColor, Settings().accentColor);
+        QVERIFY(bad.backgroundImage.isEmpty());
+        QVERIFY(!bad.accentFromImage);
     }
 
 };

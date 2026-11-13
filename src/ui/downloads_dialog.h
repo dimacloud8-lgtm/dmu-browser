@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QList>
 
 class QTableWidget;
 
@@ -18,6 +19,8 @@ public:
 private:
     void refresh();
     int selectedRow() const;
+    QList<int> selectedRows() const;
+    void removeSelected(bool deleteFiles);
     void openSelected(bool folder);
 
     DownloadManager *manager_;

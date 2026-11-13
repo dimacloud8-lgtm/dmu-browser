@@ -1,5 +1,6 @@
 #include "browser_tab.h"
 #include <QWebEngineLoadingInfo>
+#include "split_pane.h"
 #include "web_view.h"
 
 #include "core/url_utils.h"
@@ -28,7 +29,7 @@ constexpr double MaximumZoom = 5.0;
 }
 
 BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
-    : QWidget(parent), devToolsAllowed_(services.devToolsAllowed)
+    : QWidget(parent), services_(services), devToolsAllowed_(services.devToolsAllowed)
 {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -42,15 +43,19 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     layout->addWidget(progress_);
 
     splitter_ = new QSplitter(Qt::Vertical, this);
-    auto *webView = new WebView(splitter_);
+    contentSplitter_ = new QSplitter(Qt::Horizontal, splitter_);
+    splitter_->addWidget(contentSplitter_);
+    auto *webView = new WebView(contentSplitter_);
     view_ = webView;
     webView->setTranslateAvailable(true);
+    webView->setSplitLinkAvailable(true);
+    connect(webView, &WebView::splitLinkRequested, this, [this](const QUrl &url) { openSplit(url); });
     connect(webView, &WebView::searchRequested, this, &BrowserTab::searchRequested);
     connect(webView, &WebView::translateRequested, this, &BrowserTab::translateRequested);
     page_ = new BrowserPage(services.profile, services.policy, view_);
     page_->setWindowFactory(services.windowFactory);
     view_->setPage(page_);
-    splitter_->addWidget(view_);
+    contentSplitter_->addWidget(view_);
     layout->addWidget(splitter_, 1);
 
     buildFindBar(this);
@@ -113,6 +118,43 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     connect(page_, &QWebEnginePage::linkHovered, this, [this](const QUrl &link) {
         emit statusMessage(link.toDisplayString());
     });
+}
+
+void BrowserTab::openSplit(const QUrl &url)
+{
+    if (!pane_) {
+        pane_ = new SplitPane(services_, resolver_, contentSplitter_);
+        contentSplitter_->addWidget(pane_);
+        contentSplitter_->setStretchFactor(0, 1);
+        contentSplitter_->setStretchFactor(1, 1);
+        const int half = qMax(1, contentSplitter_->width() / 2);
+        contentSplitter_->setSizes({half, half});
+        connect(pane_, &SplitPane::closeRequested, this, &BrowserTab::closeSplit);
+        connect(pane_, &SplitPane::statusMessage, this, &BrowserTab::statusMessage);
+        connect(pane_, &SplitPane::pageVisited, this, &BrowserTab::pageVisited);
+        emit splitStateChanged(true);
+    }
+    pane_->show();
+    if (url.isValid() && !url.isEmpty()) {
+        pane_->load(url);
+        pane_->view()->setFocus();
+    } else {
+        pane_->focusAddress();
+    }
+}
+
+void BrowserTab::closeSplit()
+{
+    if (!pane_) return;
+    pane_->deleteLater();
+    pane_ = nullptr;
+    emit splitStateChanged(false);
+}
+
+void BrowserTab::toggleSplit()
+{
+    if (pane_) closeSplit();
+    else openSplit();
 }
 
 void BrowserTab::buildFindBar(QWidget *container)
