@@ -4,12 +4,15 @@
 #include "ui/appearance_dialog.h"
 #include "ui/region_selector.h"
 #include "ui/screenshot_dialog.h"
+#include "ui/tab_search_dialog.h"
 #include "ui/theme.h"
 
 #include <QApplication>
 #include <QAbstractButton>
 #include <QDateTime>
 #include <QFile>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QRadioButton>
 #include <QToolButton>
 #include <QImage>
@@ -218,6 +221,34 @@ private slots:
         QTest::keyClick(&cancelled, Qt::Key_Escape);
         QCOMPARE(cancelled.result(), static_cast<int>(QDialog::Rejected));
         QVERIFY(cancelled.selection().isNull());
+    }
+
+    void tabSearchFiltersAndChooses()
+    {
+        const QList<TabSearchDialog::Entry> entries{
+            {0, "Cambridge Dictionary", QUrl("https://dictionary.cambridge.org/"), false},
+            {1, "Вікіпедія — Львів", QUrl("https://uk.wikipedia.org/wiki/Львів"), true},
+            {2, "", QUrl("https://example.com/path"), false},
+        };
+        QVERIFY(TabSearchDialog::matches(entries[0], "cam dict"));
+        QVERIFY(!TabSearchDialog::matches(entries[0], "wiki"));
+        QVERIFY(TabSearchDialog::matches(entries[1], "львів wikipedia"));
+        QVERIFY(TabSearchDialog::matches(entries[2], "EXAMPLE"));
+
+        TabSearchDialog dialog(entries);
+        auto *list = dialog.findChild<QListWidget *>();
+        auto *input = dialog.findChild<QLineEdit *>();
+        QCOMPARE(list->count(), 3);
+        QVERIFY(list->item(1)->text().startsWith(QStringLiteral("💤")));  // sleeping tabs are marked
+
+        input->setText("wiki");
+        QCOMPARE(list->count(), 1);
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(dialog.chosenIndex(), 1);
+
+        TabSearchDialog cancelled(entries);
+        cancelled.reject();
+        QCOMPARE(cancelled.chosenIndex(), -1);
     }
 };
 

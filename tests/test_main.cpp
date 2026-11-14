@@ -184,6 +184,15 @@ private slots:
         QVERIFY(url::displayText(u).contains("xn--"));
         QCOMPARE(url::displayText(QUrl("https://example.com/")), QString("https://example.com/"));
     }
+    void securityLevels()
+    {
+        using L = url::SecurityLevel;
+        QCOMPARE(url::securityLevel(QUrl("https://example.com")), L::Secure);
+        QCOMPARE(url::securityLevel(QUrl("http://example.com")), L::NotSecure);
+        QCOMPARE(url::securityLevel(QUrl("http://localhost:3000")), L::Local);
+        QCOMPARE(url::securityLevel(QUrl("http://192.168.1.5/")), L::Local);
+        QCOMPARE(url::securityLevel(QUrl("about:blank")), L::Internal);
+    }
     void localHostsNotUpgraded()
     {
         QVERIFY(url::isLocalOrPrivateHost("intranet"));
@@ -279,6 +288,30 @@ private slots:
         QVERIFY(F::parseHostLine("# only comment").isEmpty());
         QVERIFY(F::parseHostLine("not a host!").isEmpty());
         QVERIFY(F::parseHostLine("127.0.0.1 localhost").isEmpty());
+
+        // Adblock-style whole-domain rules
+        QCOMPARE(F::parseHostLine("||ads.example.com^"), QStringList{"ads.example.com"});
+        QCOMPARE(F::parseHostLine("||Tracker.Example.org^$third-party"), QStringList{"tracker.example.org"});
+        QVERIFY(F::parseHostLine("||example.com/banner/ad.js").isEmpty());     // path rule
+        QVERIFY(F::parseHostLine("||example.com^$script").isEmpty());          // partial rule
+        QVERIFY(F::parseHostLine("||example.com^$domain=other.com").isEmpty());
+        QVERIFY(F::parseHostLine("@@||example.com^").isEmpty());               // exception
+        QVERIFY(F::parseHostLine("||example.com##.banner").isEmpty());         // cosmetic
+        QVERIFY(F::parseHostLine("! Title: EasyList").isEmpty());
+        QVERIFY(F::parseHostLine("[Adblock Plus 2.0]").isEmpty());
+        QVERIFY(F::parseHostLine("||*.example.com^").isEmpty());
+    }
+    void defaultBlockListCoversKnownTrackers()
+    {
+        const QSet<QString> hosts = FilterInterceptor::defaultHosts();
+        QVERIFY(hosts.size() > 60);
+        for (const QString &host : hosts) {
+            QVERIFY2(host == host.toLower() && !host.contains(' ') && host.contains('.'), qPrintable(host));
+        }
+        QVERIFY(hosts.contains("doubleclick.net"));
+        QVERIFY(hosts.contains("mc.yandex.ru"));
+        QVERIFY(!hosts.contains("google.com"));       // never block the sites themselves
+        QVERIFY(!hosts.contains("translate.googleapis.com"));
     }
     void filterImportMergeAndReplace()
     {

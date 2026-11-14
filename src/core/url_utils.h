@@ -21,6 +21,10 @@ bool isIpAddress(const QString &host);
 // Hosts that must never be force-upgraded to HTTPS (local/intranet names).
 bool isLocalOrPrivateHost(const QString &host);
 
+enum class SecurityLevel { Internal, Secure, Local, NotSecure };
+// https -> Secure; http to localhost/private networks -> Local; other http -> NotSecure.
+SecurityLevel securityLevel(const QUrl &url);
+
 bool isValidSearchTemplate(const QString &candidate);
 QUrl searchUrl(const QString &query, const QString &searchTemplate);
 

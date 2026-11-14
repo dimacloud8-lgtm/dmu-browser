@@ -7,6 +7,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QSpinBox;
 class QLineEdit;
 
 namespace dmu {
@@ -43,6 +44,8 @@ private:
     QComboBox *translateTarget_{};
     QCheckBox *translateOffer_{};
     QCheckBox *extensionsEnabled_{};
+    QCheckBox *sleepingTabs_{};
+    QSpinBox *sleepAfter_{};
 };
 
 } // namespace dmu

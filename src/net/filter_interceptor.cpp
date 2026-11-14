@@ -55,6 +55,18 @@ QSet<QString> FilterInterceptor::defaultHosts()
         "connect.facebook.net", "facebook.net", "hotjar.com", "mixpanel.com",
         "segment.io", "taboola.com", "outbrain.com", "adnxs.com",
         "criteo.com", "quantserve.com", "amazon-adsystem.com",
+        // more well-known advertising / tracking / session-replay domains
+        "googleadservices.com", "googletagservices.com", "2mdn.net", "adsrvr.org",
+        "rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com",
+        "smartadserver.com", "moatads.com", "adform.net", "bluekai.com", "krxd.net",
+        "demdex.net", "everesttech.net", "omtrdc.net", "2o7.net", "serving-sys.com",
+        "advertising.com", "adsymptotic.com", "tapad.com", "liadm.com", "agkn.com",
+        "fullstory.com", "mouseflow.com", "crazyegg.com", "luckyorange.com", "clarity.ms",
+        "bat.bing.com", "ads.linkedin.com", "px.ads.linkedin.com", "ads-twitter.com",
+        "analytics.twitter.com", "analytics.tiktok.com", "ads.yahoo.com", "analytics.yahoo.com",
+        "mc.yandex.ru", "mc.yandex.com", "an.yandex.ru", "counter.yadro.ru", "top.mail.ru",
+        "chartbeat.net", "hotjar.io", "amplitude.com", "branch.io", "appsflyer.com",
+        "adjust.com", "kochava.com",
     };
 }
 
@@ -83,6 +95,35 @@ bool FilterInterceptor::isValidHostname(const QString &hostname)
 
 QStringList FilterInterceptor::parseHostLine(const QString &line)
 {
+    // Adblock-style entry "||example.com^": only whole-domain rules are taken.
+    // Rules with paths, type options ($script...), exceptions (@@) or cosmetic
+    // filters (##) would block more or less than a host list can express.
+    const QString rule = line.trimmed();
+    if (rule.startsWith(QLatin1String("||"))) {
+        if (rule.contains(QLatin1String("##")) || rule.contains(QLatin1String("#@#"))
+            || rule.contains(QLatin1String("#?#"))) {
+            return {};
+        }
+        QString body = rule.mid(2);
+        QString options;
+        if (const qsizetype dollar = body.indexOf(QLatin1Char('$')); dollar >= 0) {
+            options = body.mid(dollar + 1);
+            body.truncate(dollar);
+        }
+        static const QStringList harmless{"", "third-party", "3p", "important", "all"};
+        if (!harmless.contains(options.toLower())) return {};
+        if (body.endsWith(QLatin1Char('^'))) body.chop(1);
+        if (body.contains(QLatin1Char('/')) || body.contains(QLatin1Char('*'))
+            || body.contains(QLatin1Char('^')) || body.contains(QLatin1Char(':'))) {
+            return {};
+        }
+        const QString host = url::normalizeHost(body);
+        return isValidHostname(host) ? QStringList{host} : QStringList{};
+    }
+    if (rule.startsWith(QLatin1Char('!')) || rule.startsWith(QLatin1Char('[')) || rule.startsWith(QLatin1String("@@"))) {
+        return {};
+    }
+
     const QString content = line.section(QLatin1Char('#'), 0, 0).trimmed();
     if (content.isEmpty()) return {};
 

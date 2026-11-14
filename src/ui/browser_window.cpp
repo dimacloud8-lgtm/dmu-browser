@@ -14,7 +14,9 @@
 #include "ui/page_capture.h"
 #include "ui/region_selector.h"
 #include "ui/screenshot_dialog.h"
+#include "ui/cookies_dialog.h"
 #include "ui/extensions_dialog.h"
+#include "ui/tab_search_dialog.h"
 #include "net/text_translator.h"
 #include "net/tor_manager.h"
 #include "security/password_vault.h"
@@ -52,6 +54,7 @@
 #include <QNetworkProxy>
 #include <QCursor>
 #include <QMenu>
+#include <QTimer>
 #include <QPointer>
 #include <QMessageBox>
 #include <QProcess>
@@ -151,6 +154,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     zoom_ = new ZoomStore(persistentRoot.isEmpty() ? QString() : persistentRoot + "/zoom.json");
 
     setupProfile();
+    cookies_ = new CookieList(profile_->cookieStore(), this);  // watches cookies from the start
     setupToolbar();
     setupActions();
     setupStatusBar();
@@ -159,6 +163,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         updateAddress();
         updateNavigationButtons();
         updateBookmarkButton();
+        activateCurrentTab();
         updateWindowTitle();
         refreshTranslateBar();
         if (splitButton_) splitButton_->setChecked(currentTab() && currentTab()->isSplit());
@@ -187,6 +192,10 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     connect(&sessionTimer_, &QTimer::timeout, this, &BrowserWindow::saveSession);
 
     applySettings();
+    sleepTimer_ = new QTimer(this);
+    sleepTimer_->setInterval(30 * 1000);
+    connect(sleepTimer_, &QTimer::timeout, this, &BrowserWindow::checkSleepingTabs);
+    sleepTimer_->start();
     startInitialTabs();
     if (options_.tor) checkTorProxy();
 }
@@ -409,6 +418,8 @@ void BrowserWindow::setupActions()
                      [this] { showDownloads(); }));
     add(createAction("Розділений екран", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_2), [this] { toggleSplitScreen(); }));
     add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
+    add(createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
+    add(createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
     add(createAction("Оформлення…", {}, [this] { openAppearance(); }));
     add(createAction("Розширення…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), [this] { showExtensions(); }));
     vaultAction_ = add(createAction("Паролі…", {}, [this] { showPasswordVault(); }));
@@ -544,7 +555,7 @@ void BrowserWindow::wireTab(BrowserTab *tab)
     connect(tab, &BrowserTab::titleChanged, this, [this, tab](const QString &title) {
         const int index = tabs_->indexOf(tab);
         if (index >= 0) {
-            tabs_->setTabText(index, tabLabel(title));
+            refreshTabLabel(tab);
             tabs_->setTabToolTip(index, title);
         }
         if (recordHistory_ && !tab->isInternal()) history_->updateTitle(tab->url(), title);
@@ -933,9 +944,16 @@ void BrowserWindow::startInitialTabs()
     if (settings_.restoreSession && !options_.isEphemeral()) {
         int current = 0;
         const QStringList urls = loadSession(&current);
-        for (const QString &entry : urls) openTab(QUrl(entry), true);
+        for (const QString &entry : urls) {
+            // Restored tabs load only when they are shown for the first time.
+            if (BrowserTab *tab = openTab(QUrl(), true, false)) {
+                tab->setDeferredUrl(QUrl(entry));
+                refreshTabLabel(tab);
+            }
+        }
         if (!urls.isEmpty()) {
             tabs_->setCurrentIndex(qBound(0, current, static_cast<int>(tabs_->count()) - 1));
+            activateCurrentTab();
             return;
         }
     }
@@ -961,12 +979,14 @@ void BrowserWindow::updateAddress()
 
     if (!address_->hasFocus()) address_->setText(url::displayText(tab->url()));
 
-    const QString scheme = tab->url().scheme().toLower();
     QString text;
     QString color;
-    if (tab->isInternal()) { text = QStringLiteral("DMU"); color = "#6b7280"; }
-    else if (scheme == QLatin1String("https")) { text = QStringLiteral("HTTPS"); color = "#15803d"; }
-    else { text = QStringLiteral("НЕЗАХИЩЕНО"); color = "#b91c1c"; }
+    switch (url::securityLevel(tab->url())) {
+    case url::SecurityLevel::Internal: text = QStringLiteral("DMU"); color = "#6b7280"; break;
+    case url::SecurityLevel::Secure: text = QStringLiteral("HTTPS"); color = "#15803d"; break;
+    case url::SecurityLevel::Local: text = QStringLiteral("ЛОКАЛЬНО"); color = "#b45309"; break;
+    case url::SecurityLevel::NotSecure: text = QStringLiteral("НЕЗАХИЩЕНО"); color = "#b91c1c"; break;
+    }
     if (options_.tor) text.prepend(QStringLiteral("TOR · "));
     securityLabel_->setText(text);
     securityLabel_->setStyleSheet(QStringLiteral("color:%1;font-weight:600;font-size:11px").arg(color));
@@ -1147,6 +1167,43 @@ void BrowserWindow::captureScreenshot()
     }
 }
 
+void BrowserWindow::refreshTabLabel(BrowserTab *tab)
+{
+    const int index = tabs_->indexOf(tab);
+    if (index < 0) return;
+    const bool asleep = tab->sleepState() != BrowserTab::SleepState::Awake;
+    tabs_->setTabText(index, (asleep ? QStringLiteral("💤 ") : QString()) + tabLabel(tab->title()));
+}
+
+void BrowserWindow::activateCurrentTab()
+{
+    BrowserTab *tab = currentTab();
+    if (!tab) return;
+    tab->wake();
+    tab->activateDeferred();
+    tab->markActive();
+    refreshTabLabel(tab);
+}
+
+void BrowserWindow::checkSleepingTabs()
+{
+    if (!settings_.sleepingTabs) return;
+    const qint64 freezeAfter = static_cast<qint64>(settings_.sleepAfterMinutes) * 60 * 1000;
+    const qint64 discardAfter = freezeAfter * 3;
+    BrowserTab *current = currentTab();
+    if (current) current->markActive();  // the visible tab never sleeps
+
+    for (int i = 0; i < tabs_->count(); ++i) {
+        BrowserTab *tab = tabAt(i);
+        if (!tab || tab == current || !tab->canSleep()) continue;
+        const qint64 idle = tab->idleMilliseconds();
+        const auto state = tab->sleepState();
+        if (idle >= discardAfter && state != BrowserTab::SleepState::Discarded) tab->sleep(true);
+        else if (idle >= freezeAfter && state == BrowserTab::SleepState::Awake) tab->sleep(false);
+        refreshTabLabel(tab);
+    }
+}
+
 void BrowserWindow::toggleSplitScreen()
 {
     BrowserTab *tab = currentTab();
@@ -1171,6 +1228,26 @@ void BrowserWindow::previewAppearance(const Settings &appearance)
     settings_.accentFromImage = appearance.accentFromImage;
     theme::apply(settings_);
     refreshStartPages();
+}
+
+void BrowserWindow::searchTabs()
+{
+    QList<TabSearchDialog::Entry> entries;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        const BrowserTab *tab = tabAt(i);
+        if (!tab) continue;
+        entries.append({i, tab->title(), tab->url(), tab->sleepState() != BrowserTab::SleepState::Awake});
+    }
+    TabSearchDialog dialog(entries, this);
+    if (dialog.exec() == QDialog::Accepted && dialog.chosenIndex() >= 0) {
+        tabs_->setCurrentIndex(dialog.chosenIndex());
+    }
+}
+
+void BrowserWindow::openCookies()
+{
+    CookiesDialog dialog(cookies_, this);
+    dialog.exec();
 }
 
 void BrowserWindow::openAppearance()

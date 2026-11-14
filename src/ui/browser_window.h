@@ -26,6 +26,7 @@ class QToolButton;
 class QWebEngineProfile;
 
 class QFrame;
+class QTimer;
 class QNetworkAccessManager;
 class QPushButton;
 
@@ -40,6 +41,7 @@ class PermissionPrompter;
 class TabWidget;
 class TorManager;
 class ExtensionStore;
+class CookieList;
 class UrlRecordStore;
 class ZoomStore;
 
@@ -103,7 +105,12 @@ private:
     void applySettings();
     void openSettings();
     void openAppearance();
+    void openCookies();
+    void searchTabs();
     void toggleSplitScreen();
+    void checkSleepingTabs();
+    void refreshTabLabel(BrowserTab *tab);
+    void activateCurrentTab();
     void captureScreenshot();
     void showScreenshot(const QPixmap &image, const QString &note);
     void previewAppearance(const Settings &appearance);
@@ -164,12 +171,14 @@ private:
     QPushButton *translateNever_{};
     QToolButton *translateButton_{};
     QToolButton *splitButton_{};
+    QTimer *sleepTimer_{};
     QPointer<BrowserTab> offerTab_;
     QUrl offerPageUrl_;
     QString offerLanguage_;
     QStringList translateNeverHosts_;
     TorManager *tor_{};
     ExtensionStore *extensions_{};
+    CookieList *cookies_{};
     QToolButton *backButton_{};
     QToolButton *forwardButton_{};
     QToolButton *reloadButton_{};

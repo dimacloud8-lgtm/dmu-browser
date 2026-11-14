@@ -45,6 +45,8 @@ Settings loadSettings(const QString &path)
     s.translateTarget = store.value("translateTarget", defaults.translateTarget).toString();
     s.translateOffer = store.value("translateOffer", defaults.translateOffer).toBool();
     s.extensionsEnabled = store.value("extensionsEnabled", defaults.extensionsEnabled).toBool();
+    s.sleepingTabs = store.value("sleepingTabs", defaults.sleepingTabs).toBool();
+    s.sleepAfterMinutes = store.value("sleepAfterMinutes", defaults.sleepAfterMinutes).toInt();
     s.themeMode = store.value("themeMode", defaults.themeMode).toString();
     s.accentColor = store.value("accentColor", defaults.accentColor).toString();
     s.backgroundImage = store.value("backgroundImage", defaults.backgroundImage).toString();
@@ -53,6 +55,7 @@ Settings loadSettings(const QString &path)
     if (!s.homepage.isEmpty() && url::fromUserInput(s.homepage, {}).isEmpty()) {
         s.homepage.clear();
     }
+    s.sleepAfterMinutes = qBound(1, s.sleepAfterMinutes, 240);
     if (s.themeMode != QLatin1String("light") && s.themeMode != QLatin1String("dark")) {
         s.themeMode = defaults.themeMode;
     }
@@ -84,6 +87,8 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("translateTarget", s.translateTarget);
     store.setValue("translateOffer", s.translateOffer);
     store.setValue("extensionsEnabled", s.extensionsEnabled);
+    store.setValue("sleepingTabs", s.sleepingTabs);
+    store.setValue("sleepAfterMinutes", s.sleepAfterMinutes);
     store.setValue("themeMode", s.themeMode);
     store.setValue("accentColor", s.accentColor);
     store.setValue("backgroundImage", s.backgroundImage);

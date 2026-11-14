@@ -4,6 +4,8 @@
 
 #include <QIcon>
 #include <QUrl>
+#include <QElapsedTimer>
+#include <QUrl>
 #include <QWidget>
 #include <functional>
 
@@ -66,6 +68,21 @@ public:
     void toggleDevTools();
     void printToPdf(const QString &path);
 
+    // Sleeping tabs: background pages are frozen (CPU stops) or discarded (memory
+    // is freed; the page reloads when the tab is shown again).
+    enum class SleepState { Awake, Frozen, Discarded };
+    SleepState sleepState() const;
+    bool canSleep() const;  // not loading, not playing audio, no DevTools / split pane
+    void sleep(bool discard);
+    void wake();
+    void markActive() { idle_.restart(); }
+    qint64 idleMilliseconds() const { return idle_.elapsed(); }
+
+    // Lazy session restore: the URL is loaded when the tab is first shown.
+    void setDeferredUrl(const QUrl &url) { deferredUrl_ = url; }
+    bool hasDeferredUrl() const { return !deferredUrl_.isEmpty(); }
+    void activateDeferred();
+
     // Split screen: a second page next to the main one.
     void setAddressResolver(std::function<QUrl(const QString &)> resolver) { resolver_ = std::move(resolver); }
     void openSplit(const QUrl &url = {});
@@ -102,6 +119,8 @@ private:
     QSplitter *splitter_{};
     QSplitter *contentSplitter_{};
     SplitPane *pane_{};
+    QUrl deferredUrl_;
+    QElapsedTimer idle_;
     TabServices services_;
     std::function<QUrl(const QString &)> resolver_;
     QProgressBar *progress_{};

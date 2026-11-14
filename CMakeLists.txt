@@ -53,6 +53,8 @@ qt_add_executable(DMU
     src/ui/browser_page.cpp
     src/ui/appearance_dialog.cpp
     src/ui/browser_tab.cpp
+    src/ui/tab_search_dialog.cpp
+    src/ui/cookies_dialog.cpp
     src/ui/page_capture.cpp
     src/ui/split_pane.cpp
     src/ui/region_selector.cpp

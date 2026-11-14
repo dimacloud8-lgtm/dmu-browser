@@ -89,6 +89,13 @@ QUrl searchUrl(const QString &query, const QString &searchTemplate)
     return QUrl(QString(effective).replace(PlaceholderToken, encoded));
 }
 
+SecurityLevel securityLevel(const QUrl &url)
+{
+    if (isInternalUrl(url)) return SecurityLevel::Internal;
+    if (url.scheme().toLower() == QLatin1String("https")) return SecurityLevel::Secure;
+    return isLocalOrPrivateHost(url.host()) ? SecurityLevel::Local : SecurityLevel::NotSecure;
+}
+
 QString shortcutTemplate(const QString &keyword)
 {
     struct Shortcut { const char *key; const char *templateUrl; };

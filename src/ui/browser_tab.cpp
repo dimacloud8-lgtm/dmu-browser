@@ -42,6 +42,7 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     progress_->hide();
     layout->addWidget(progress_);
 
+    idle_.start();
     splitter_ = new QSplitter(Qt::Vertical, this);
     contentSplitter_ = new QSplitter(Qt::Horizontal, splitter_);
     splitter_->addWidget(contentSplitter_);
@@ -218,9 +219,50 @@ void BrowserTab::load(const QUrl &target) { view_->setUrl(target); }
 
 void BrowserTab::showInternalHtml(const QString &html) { page_->showInternalHtml(html); }
 
-QUrl BrowserTab::url() const { return view_->url(); }
-QString BrowserTab::title() const { return view_->title(); }
-bool BrowserTab::isInternal() const { return url::isInternalUrl(view_->url()); }
+QUrl BrowserTab::url() const { return deferredUrl_.isEmpty() ? view_->url() : deferredUrl_; }
+QString BrowserTab::title() const
+{
+    return deferredUrl_.isEmpty() ? view_->title() : deferredUrl_.host();
+}
+
+void BrowserTab::activateDeferred()
+{
+    if (deferredUrl_.isEmpty()) return;
+    const QUrl url = deferredUrl_;
+    deferredUrl_.clear();
+    view_->load(url);
+}
+
+BrowserTab::SleepState BrowserTab::sleepState() const
+{
+    switch (page_->lifecycleState()) {
+    case QWebEnginePage::LifecycleState::Frozen: return SleepState::Frozen;
+    case QWebEnginePage::LifecycleState::Discarded: return SleepState::Discarded;
+    default: return SleepState::Awake;
+    }
+}
+
+bool BrowserTab::canSleep() const
+{
+    return deferredUrl_.isEmpty() && !loading_ && !page_->recentlyAudible() && !pane_
+        && !(devToolsView_ && devToolsView_->isVisible());
+}
+
+void BrowserTab::sleep(bool discard)
+{
+    if (!deferredUrl_.isEmpty()) return;
+    // Qt allows a lifecycle change only for hidden pages; the tab widget hides background tabs.
+    page_->setLifecycleState(discard ? QWebEnginePage::LifecycleState::Discarded
+                                     : QWebEnginePage::LifecycleState::Frozen);
+}
+
+void BrowserTab::wake()
+{
+    if (page_->lifecycleState() != QWebEnginePage::LifecycleState::Active) {
+        page_->setLifecycleState(QWebEnginePage::LifecycleState::Active);
+    }
+}
+bool BrowserTab::isInternal() const { return deferredUrl_.isEmpty() && url::isInternalUrl(view_->url()); }
 
 void BrowserTab::zoomBy(double delta)
 {

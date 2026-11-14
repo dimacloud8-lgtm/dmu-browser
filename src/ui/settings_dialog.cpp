@@ -12,6 +12,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSpinBox>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -90,12 +91,21 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
     webgl_ = check(QStringLiteral("WebGL (вимкніть для менш унікального відбитка)"), current.webglEnabled);
     translateOffer_ = check(QStringLiteral("Пропонувати переклад сторінок іншою мовою (текст сторінки йде в Google Translate)"),
                             current.translateOffer);
+    sleepingTabs_ = check(QStringLiteral("Сплячі вкладки: заморожувати фонові вкладки (економія пам'яті й батареї)"),
+                          current.sleepingTabs);
+    sleepAfter_ = new QSpinBox(this);
+    sleepAfter_->setRange(1, 240);
+    sleepAfter_->setSuffix(QStringLiteral(" хв"));
+    sleepAfter_->setValue(current.sleepAfterMinutes);
+    form->addRow(QStringLiteral("Присипляти вкладку після"), sleepAfter_);
+    sleepAfter_->setEnabled(current.sleepingTabs);
+    connect(sleepingTabs_, &QCheckBox::toggled, sleepAfter_, &QWidget::setEnabled);
     extensionsEnabled_ = check(QStringLiteral("Дозволити розширення (скрипти на сторінках; лише звичайні вікна)"),
                                current.extensionsEnabled);
 
     for (auto *box : {httpsOnly_, sendGpc_, blockTrackers_, blockThirdPartyCookies_,
                       restoreSession_, askDownload_, clearOnExit_, webgl_,
-                      translateOffer_, extensionsEnabled_}) {
+                      translateOffer_, extensionsEnabled_, sleepingTabs_}) {
         form->addRow(box);
         if (box == httpsOnly_) form->addRow(httpsExceptions_);
     }
@@ -165,6 +175,8 @@ Settings SettingsDialog::result() const
     s.translateTarget = translateTarget_->currentData().toString();
     s.translateOffer = translateOffer_->isChecked();
     s.extensionsEnabled = extensionsEnabled_->isChecked();
+    s.sleepingTabs = sleepingTabs_->isChecked();
+    s.sleepAfterMinutes = sleepAfter_->value();
     return s;
 }
 

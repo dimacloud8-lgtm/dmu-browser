@@ -3,6 +3,7 @@
 #include "core/translate.h"
 #include "extensions/extension.h"
 #include "ui/browser_tab.h"
+#include "ui/cookies_dialog.h"
 #include "ui/page_capture.h"
 #include "ui/split_pane.h"
 #include "ui/browser_page.h"
@@ -15,6 +16,8 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QEventLoop>
+#include <QNetworkCookie>
+#include <QWebEngineCookieStore>
 #include <QWebEngineView>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -358,6 +361,135 @@ private slots:
         QCOMPARE(states.last().first().toBool(), false);
         QTest::qWait(50);
         QVERIFY(tab.findChildren<SplitPane *>().isEmpty() || !tab.findChild<SplitPane *>()->isVisible());
+    }
+
+    // Sleeping tabs: freeze, discard and wake a hidden tab; deferred (lazy) loading.
+    void sleepingTabsFreezeDiscardWake()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    socket->readAll();
+                    const QByteArray body = "<html><head><title>Sleepy</title></head><body>zzz</body></html>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: "
+                                  + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        const QUrl url(QString("http://127.0.0.1:%1/").arg(server.serverPort()));
+
+        QWebEngineProfile profile;
+        Policy policy;
+        TabServices services;
+        services.profile = &profile;
+        services.policy = &policy;
+        BrowserTab tab(services);  // never shown: counts as a background tab
+        QSignalSpy loaded(tab.view(), &QWebEngineView::loadFinished);
+        tab.load(url);
+        QVERIFY(loaded.wait(10000));
+        QCOMPARE(tab.title(), QString("Sleepy"));
+        QVERIFY(tab.canSleep());
+        QCOMPARE(tab.sleepState(), BrowserTab::SleepState::Awake);
+
+        tab.sleep(false);
+        QVERIFY(QTest::qWaitFor([&] { return tab.sleepState() == BrowserTab::SleepState::Frozen; }, 5000));
+        tab.sleep(true);
+        QVERIFY(QTest::qWaitFor([&] { return tab.sleepState() == BrowserTab::SleepState::Discarded; }, 5000));
+
+        loaded.clear();
+        tab.wake();
+        QVERIFY(QTest::qWaitFor([&] { return tab.sleepState() == BrowserTab::SleepState::Awake; }, 5000));
+        QVERIFY(loaded.wait(10000) || loaded.size() > 0);  // a discarded page reloads when woken
+        QCOMPARE(tab.title(), QString("Sleepy"));
+    }
+    void deferredUrlLoadsOnActivation()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        int requests = 0;
+        connect(&server, &QTcpServer::newConnection, &server, [&server, &requests] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket, &requests] {
+                    socket->readAll();
+                    ++requests;
+                    const QByteArray body = "<html><head><title>Lazy</title></head><body>x</body></html>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: "
+                                  + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        const QUrl url(QString("http://127.0.0.1:%1/restored").arg(server.serverPort()));
+
+        QWebEngineProfile profile;
+        Policy policy;
+        TabServices services;
+        services.profile = &profile;
+        services.policy = &policy;
+        BrowserTab tab(services);
+        tab.setDeferredUrl(url);
+        QVERIFY(tab.hasDeferredUrl());
+        QCOMPARE(tab.url(), url);  // the session keeps the address
+        QVERIFY(!tab.isInternal());
+        QVERIFY(!tab.canSleep());
+        QCOMPARE(tab.title(), QString("127.0.0.1"));
+        QTest::qWait(300);
+        QCOMPARE(requests, 0);  // nothing was loaded yet
+
+        QSignalSpy loaded(tab.view(), &QWebEngineView::loadFinished);
+        tab.activateDeferred();
+        QVERIFY(!tab.hasDeferredUrl());
+        QVERIFY(loaded.wait(10000));
+        QCOMPARE(requests, 1);
+        QCOMPARE(tab.title(), QString("Lazy"));
+    }
+
+    // Cookie manager: lists real cookies per site and deletes them.
+    void cookieListGroupsAndDeletes()
+    {
+        QWebEngineProfile profile;  // off the record
+        QWebEnginePage page(&profile);  // starts the network context
+        page.load(QUrl("about:blank"));
+        QWebEngineCookieStore *store = profile.cookieStore();
+        CookieList list(store);  // must exist before the cookies are set (Qt only reports changes)
+        const auto make = [](const QString &name, const QString &domain) {
+            QNetworkCookie cookie(name.toUtf8(), "v");
+            cookie.setDomain(domain);
+            cookie.setPath("/");
+            return cookie;
+        };
+        store->setCookie(make("a", ".example.com"), QUrl("https://www.example.com"));
+        store->setCookie(make("b", "shop.example.com"), QUrl("https://shop.example.com"));
+        store->setCookie(make("c", ".other.org"), QUrl("https://other.org"));
+
+        QVERIFY(QTest::qWaitFor([&] { return list.cookies().size() == 3; }, 8000));
+        const auto sites = list.bySite();
+        QCOMPARE(sites.keys(), QStringList({"example.com", "other.org"}));
+        QCOMPARE(sites.value("example.com").size(), qsizetype(2));
+
+        QCOMPARE(list.removeSite("example.com"), 2);
+        QVERIFY(QTest::qWaitFor([&] { return list.cookies().size() == 1; }, 8000));
+        QCOMPARE(list.bySite().keys(), QStringList({"other.org"}));
+
+        QCOMPARE(list.removeAll(), 1);
+        QVERIFY(QTest::qWaitFor([&] { return list.cookies().isEmpty(); }, 8000));
+        QCOMPARE(list.removeSite("example.com"), 0);
+    }
+    void cookieSiteGrouping()
+    {
+        const auto site = [](const char *domain) {
+            QNetworkCookie cookie("n", "v");
+            cookie.setDomain(domain);
+            return CookieList::siteOf(cookie);
+        };
+        QCOMPARE(site(".www.example.com"), QString("example.com"));
+        QCOMPARE(site("example.com"), QString("example.com"));
+        QCOMPARE(site("a.b.bbc.co.uk"), QString("bbc.co.uk"));
+        QCOMPARE(site("localhost"), QString("localhost"));
+        QCOMPARE(site("dictionary.cambridge.org"), QString("cambridge.org"));
     }
 };
 

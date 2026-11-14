@@ -22,6 +22,8 @@ struct Settings {
     QString translateTarget{QStringLiteral("uk")};  // language pages are translated into
     bool translateOffer{true};                      // suggest translating foreign pages
     bool extensionsEnabled{true};
+    bool sleepingTabs{true};       // freeze / discard background tabs after a while
+    int sleepAfterMinutes{10};     // 1..240
     // Appearance
     QString themeMode{QStringLiteral("system")};   // system | light | dark
     QString accentColor{QStringLiteral("#2f6df6")};  // #RRGGBB
