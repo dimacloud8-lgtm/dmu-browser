@@ -1,5 +1,6 @@
 #include "core/url_utils.h"
 #include "core/policy.h"
+#include "core/reader.h"
 #include "core/translate.h"
 #include "extensions/extension.h"
 #include "ui/browser_tab.h"
@@ -490,6 +491,145 @@ private slots:
         QCOMPARE(site("a.b.bbc.co.uk"), QString("bbc.co.uk"));
         QCOMPARE(site("localhost"), QString("localhost"));
         QCOMPARE(site("dictionary.cambridge.org"), QString("cambridge.org"));
+    }
+
+    // Reader mode: the extraction script finds the article and drops page furniture.
+    void readerExtractsArticleOnly()
+    {
+        const QString filler =
+            "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. ";
+        QWebEngineProfile profile;
+        QWebEnginePage page(&profile);
+        QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+        page.setHtml(
+            "<html lang='en'><head><title>Site - Big News</title><meta name='author' content='Jane Doe'>"
+            "<meta property='og:site_name' content='Example News'></head><body>"
+            "<nav><a href='/'>HOME-NAV</a><a href='/x'>MORE-NAV</a></nav>"
+            "<div class='sidebar'><p>SIDEBAR-TEXT " + filler + filler + "</p></div>"
+            "<article><h1>Big News Happened Today</h1>"
+            "<p>" + filler + filler + "<a href='https://example.org/src'>the source</a>.</p>"
+            "<h2>Details</h2><p>" + filler + filler + "</p>"
+            "<ul><li>first point</li><li>second point</li></ul>"
+            "<blockquote>A wise quote " + filler + "</blockquote>"
+            "<pre>code_sample()</pre>"
+            "<div class='comments'><p>COMMENT-TEXT " + filler + "</p></div>"
+            "<div style='display:none'><p>HIDDEN-TEXT</p></div>"
+            "<script>var SCRIPT_TEXT = 1;</script></article>"
+            "<footer><p>FOOTER-TEXT</p></footer></body></html>",
+            QUrl("https://news.example/post"));
+        QVERIFY(loaded.wait(10000));
+
+        QVariant result;
+        QEventLoop loop;
+        page.runJavaScript(reader::extractScript(), QWebEngineScript::ApplicationWorld, [&](const QVariant &value) {
+            result = value;
+            loop.quit();
+        });
+        QTimer::singleShot(8000, &loop, &QEventLoop::quit);
+        loop.exec();
+
+        QString error;
+        const auto article = reader::parseArticle(result.toString(), &error);
+        QVERIFY2(article.has_value(), qPrintable(error + " / " + result.toString().left(300)));
+        QCOMPARE(article->title, QString("Big News Happened Today"));
+        QCOMPARE(article->byline, QString("Jane Doe"));
+        QCOMPARE(article->siteName, QString("Example News"));
+        QCOMPARE(article->language, QString("en"));
+
+        const QString html = reader::renderHtml(*article, QUrl("https://news.example/post"), false, "#2f6df6");
+        QVERIFY(html.contains("<h2>Details</h2>"));
+        QVERIFY(html.contains("href=\"https://example.org/src\""));
+        QVERIFY(html.contains("<li>first point</li>"));
+        QVERIFY(html.contains("<blockquote>A wise quote"));
+        QVERIFY(html.contains("<pre>code_sample()</pre>"));
+        for (const char *furniture : {"HOME-NAV", "SIDEBAR-TEXT", "COMMENT-TEXT", "HIDDEN-TEXT", "FOOTER-TEXT", "SCRIPT_TEXT"}) {
+            QVERIFY2(!html.contains(furniture), furniture);
+        }
+
+        // A page without article text is refused.
+        loaded.clear();
+        page.setHtml("<html><body><nav>menu</nav><p>tiny</p></body></html>", QUrl("https://news.example/empty"));
+        QVERIFY(loaded.wait(10000));
+        result.clear();
+        page.runJavaScript(reader::extractScript(), QWebEngineScript::ApplicationWorld, [&](const QVariant &value) {
+            result = value;
+            loop.quit();
+        });
+        QTimer::singleShot(8000, &loop, &QEventLoop::quit);
+        loop.exec();
+        QVERIFY(!reader::parseArticle(result.toString(), &error).has_value());
+    }
+
+    // Reader view inside a tab: shown as an internal page, left on real navigation.
+    void readerViewInTab()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString filler =
+            "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. ";
+        const QByteArray article = QString(
+            "<html lang='en'><head><title>Post</title></head><body><nav>NAVTEXT</nav><article><h1>Reader Title Here</h1><p>" + filler + filler
+            + "</p><h2>Second part</h2><p>" + filler + filler + "</p></article></body></html>").toUtf8();
+        connect(&server, &QTcpServer::newConnection, &server, [&server, article] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket, article] {
+                    socket->readAll();
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: "
+                                  + QByteArray::number(article.size()) + "\r\n\r\n" + article);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        const QUrl url(QString("http://127.0.0.1:%1/post").arg(server.serverPort()));
+
+        QWebEngineProfile profile;
+        Policy policy;
+        TabServices services;
+        services.profile = &profile;
+        services.policy = &policy;
+        BrowserTab tab(services);
+        tab.resize(900, 600);
+        tab.show();
+        QSignalSpy loaded(tab.view(), &QWebEngineView::loadFinished);
+        tab.load(url);
+        QVERIFY(loaded.wait(10000));
+        QVERIFY(!tab.isReader());
+
+        QVariant result;
+        QEventLoop loop;
+        tab.page()->runJavaScript(reader::extractScript(), QWebEngineScript::ApplicationWorld, [&](const QVariant &v) {
+            result = v;
+            loop.quit();
+        });
+        QTimer::singleShot(8000, &loop, &QEventLoop::quit);
+        loop.exec();
+        QString error;
+        const auto parsed = reader::parseArticle(result.toString(), &error);
+        QVERIFY2(parsed.has_value(), qPrintable(error));
+
+        loaded.clear();
+        tab.setReaderOrigin(url);
+        tab.showInternalHtml(reader::renderHtml(*parsed, url, false, "#2f6df6"));
+        QVERIFY(loaded.wait(10000));
+        QVERIFY(tab.isReader());                    // the internal reader page keeps the mode
+        QVERIFY(tab.isInternal());
+        QCOMPARE(tab.title(), QString("Reader Title Here"));
+        QCOMPARE(tab.readerOrigin(), url);
+
+        // the reader's own controls work (script runs in the page world)
+        QVariant size;
+        tab.view()->page()->runJavaScript(
+            "document.getElementById('bigger').click(); getComputedStyle(document.documentElement).getPropertyValue('--size')",
+            [&](const QVariant &v) { size = v; loop.quit(); });
+        QTimer::singleShot(8000, &loop, &QEventLoop::quit);
+        loop.exec();
+        QCOMPARE(size.toString().trimmed(), QString("22px"));
+
+        // navigating to a real page ends reader mode
+        loaded.clear();
+        tab.load(url);
+        QVERIFY(loaded.wait(10000));
+        QVERIFY(!tab.isReader());
     }
 };
 

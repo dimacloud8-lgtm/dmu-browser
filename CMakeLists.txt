@@ -18,11 +18,13 @@ set(DMU_CORE_SOURCES
     src/core/json_io.cpp
     src/core/launch_options.cpp
     src/core/policy.cpp
+    src/core/reader.cpp
     src/core/translate.cpp
     src/extensions/extension.cpp
     src/extensions/extension_store.cpp
     src/core/settings.cpp
     src/core/url_utils.cpp
+    src/data/permission_store.cpp
     src/data/time_range.cpp
     src/data/url_record_store.cpp
     src/data/zoom_store.cpp
@@ -53,6 +55,7 @@ qt_add_executable(DMU
     src/ui/browser_page.cpp
     src/ui/appearance_dialog.cpp
     src/ui/browser_tab.cpp
+    src/ui/permissions_dialog.cpp
     src/ui/tab_search_dialog.cpp
     src/ui/cookies_dialog.cpp
     src/ui/page_capture.cpp

@@ -42,6 +42,7 @@ class TabWidget;
 class TorManager;
 class ExtensionStore;
 class CookieList;
+class PermissionStore;
 class UrlRecordStore;
 class ZoomStore;
 
@@ -106,7 +107,10 @@ private:
     void openSettings();
     void openAppearance();
     void openCookies();
+    void openPermissions();
     void searchTabs();
+    void toggleReader();
+    void updateReaderButton();
     void toggleSplitScreen();
     void checkSleepingTabs();
     void refreshTabLabel(BrowserTab *tab);
@@ -133,7 +137,8 @@ private:
     QString sessionPath() const;
     void scheduleSessionSave();
     void saveSession();
-    QStringList loadSession(int *currentIndex) const;
+    QStringList loadSession(int *currentIndex, QStringList *pinned = nullptr) const;
+    void setTabPinned(BrowserTab *tab, bool pinned);
 
     QAction *createAction(const QString &text, const QKeySequence &shortcut,
                           std::function<void()> handler);
@@ -171,6 +176,7 @@ private:
     QPushButton *translateNever_{};
     QToolButton *translateButton_{};
     QToolButton *splitButton_{};
+    QToolButton *readerButton_{};
     QTimer *sleepTimer_{};
     QPointer<BrowserTab> offerTab_;
     QUrl offerPageUrl_;
@@ -179,6 +185,7 @@ private:
     TorManager *tor_{};
     ExtensionStore *extensions_{};
     CookieList *cookies_{};
+    PermissionStore *permissions_{};
     QToolButton *backButton_{};
     QToolButton *forwardButton_{};
     QToolButton *reloadButton_{};

@@ -65,7 +65,11 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     if (services.prompter) services.prompter->attach(page_);
 
     connect(view_, &QWebEngineView::titleChanged, this, &BrowserTab::titleChanged);
-    connect(view_, &QWebEngineView::urlChanged, this, &BrowserTab::urlChanged);
+    connect(view_, &QWebEngineView::urlChanged, this, [this](const QUrl &url) {
+        // Navigating to a real page ends reader mode (the reader view itself is an internal page).
+        if (!url::isInternalUrl(url)) readerOrigin_.clear();
+        emit urlChanged(url);
+    });
     connect(view_, &QWebEngineView::iconChanged, this, &BrowserTab::iconChanged);
 
     connect(view_, &QWebEngineView::loadStarted, this, [this] {

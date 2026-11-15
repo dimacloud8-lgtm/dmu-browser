@@ -1,7 +1,9 @@
 #include "core/app_info.h"
 #include "core/file_utils.h"
 #include "core/instance_channel.h"
+#include "core/reader.h"
 #include "core/translate.h"
+#include "data/permission_store.h"
 #include "data/time_range.h"
 #include "extensions/extension.h"
 #include "extensions/extension_store.h"
@@ -968,6 +970,108 @@ private slots:
         QCOMPARE(bad.accentColor, Settings().accentColor);
         QVERIFY(bad.backgroundImage.isEmpty());
         QVERIFY(!bad.accentFromImage);
+    }
+
+    // ---- reader mode
+    void readerRendersOnlyWhitelistedMarkup()
+    {
+        QString error;
+        const QString json = QString::fromUtf8(
+            "{\"title\":\"<b>Title</b> & co\",\"byline\":\"A. Author\",\"site\":\"example.com\",\"lang\":\"en\",\"chars\":900,\"blocks\":["
+            "{\"t\":\"h\",\"l\":2,\"x\":\"Intro <script>alert(1)</script>\"},"
+            "{\"t\":\"p\",\"r\":[{\"x\":\"Hello \"},{\"x\":\"link\",\"h\":\"https://example.com/a?b=1&c=2\"},{\"x\":\" bad\",\"h\":\"javascript:alert(1)\"}]},"
+            "{\"t\":\"img\",\"s\":\"https://img.example.com/a.jpg\",\"a\":\"alt \\\" onerror=\\\"x\"},"
+            "{\"t\":\"img\",\"s\":\"javascript:alert(2)\",\"a\":\"evil\"},"
+            "{\"t\":\"img\",\"s\":\"data:text/html,<script>1</script>\",\"a\":\"evil2\"},"
+            "{\"t\":\"ul\",\"i\":[[{\"x\":\"one\"}],[{\"x\":\"two\"}]]},"
+            "{\"t\":\"pre\",\"x\":\"if (a < b) {}\"},"
+            "{\"t\":\"script\",\"x\":\"alert(3)\"},"
+            "{\"t\":\"q\",\"r\":[{\"x\":\"quote\"}]}]}");
+        const auto article = reader::parseArticle(json, &error);
+        QVERIFY2(article.has_value(), qPrintable(error));
+        const QString html = reader::renderHtml(*article, QUrl("https://example.com/post"), false, "#e5484d");
+
+        QVERIFY(html.contains("&lt;b&gt;Title&lt;/b&gt; &amp; co"));            // title escaped
+        QVERIFY(html.contains("Intro &lt;script&gt;alert(1)&lt;/script&gt;"));  // text stays text
+        QVERIFY(html.contains("href=\"https://example.com/a?b=1&amp;c=2\""));
+        QVERIFY(!html.contains("javascript:"));
+        QVERIFY(!html.contains("data:text/html"));
+        QVERIFY(!html.contains("alert(2)") && !html.contains("alert(3)"));
+        QVERIFY(html.contains("<li>one</li>"));
+        QVERIFY(html.contains("<pre>if (a &lt; b) {}</pre>"));
+        QVERIFY(html.contains("<blockquote>quote</blockquote>"));
+        QVERIFY(html.contains("alt=\"alt &quot; onerror=&quot;x\""));            // attribute cannot be broken out of
+        QVERIFY(html.contains("--accent:#e5484d"));
+        QCOMPARE(html.count("<script>"), 1);                                    // only the reader's own script
+        QVERIFY(html.contains("max-width:100%;"));                              // '%' survived QString::arg
+        QVERIFY(!html.contains("%%"));
+        QVERIFY(html.contains("i=i+1;if(i>2)i=0"));
+
+        const QString dark = reader::renderHtml(*article, QUrl(), true, "not a color");
+        QVERIFY(dark.contains("--bg:#16181c"));
+        QVERIFY(dark.contains("--accent:#2f6df6"));                              // invalid accent replaced
+    }
+    void readerRejectsNonArticles()
+    {
+        QString error;
+        QVERIFY(!reader::parseArticle("not json", &error).has_value());
+        QVERIFY(!reader::parseArticle("{\"title\":\"x\",\"chars\":40,\"blocks\":[{\"t\":\"p\",\"r\":[{\"x\":\"short\"}]}]}", &error).has_value());
+        QVERIFY(error.contains("не схожа"));
+        QVERIFY(reader::extractScript().contains("JSON.stringify"));
+        QVERIFY(!reader::extractScript().contains("%1"));
+    }
+
+    void permissionStoreRemembersAndPersists()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("permissions.json");
+        const QUrl site("https://Example.com:443/page?x=1#y");
+        {
+            PermissionStore store(path);
+            QCOMPARE(store.decision(site, "camera"), PermissionDecision::Ask);
+            QVERIFY(store.set(site, "camera", PermissionDecision::Allow));
+            QVERIFY(store.set(site, "geolocation", PermissionDecision::Deny));
+            QCOMPARE(store.decision(QUrl("https://example.com:443/other"), "camera"), PermissionDecision::Allow);
+            QCOMPARE(store.decision(QUrl("https://other.org/"), "camera"), PermissionDecision::Ask);   // per site
+            QCOMPARE(store.decision(QUrl("http://example.com:443/"), "camera"), PermissionDecision::Ask);  // per scheme
+
+            // never remember "allow" for screen sharing, clipboard, mouse lock
+            QVERIFY(!store.set(site, "screen", PermissionDecision::Allow));
+            QVERIFY(!store.set(site, "clipboard", PermissionDecision::Allow));
+            QVERIFY(store.set(site, "screen", PermissionDecision::Deny));  // deny is fine
+            QVERIFY(!store.set(site, "bogus-key", PermissionDecision::Deny));
+            QVERIFY(!store.set(QUrl("about:blank"), "camera", PermissionDecision::Allow));
+        }
+        PermissionStore reloaded(path);  // survives a restart
+        QCOMPARE(reloaded.entries().size(), qsizetype(3));
+        QCOMPARE(reloaded.decision(site, "geolocation"), PermissionDecision::Deny);
+
+        QVERIFY(reloaded.set(site, "camera", PermissionDecision::Ask));  // "ask again" removes the entry
+        QCOMPARE(reloaded.entries().size(), qsizetype(2));
+        QVERIFY(!reloaded.remove("https://example.com:443", "camera"));
+        reloaded.clear();
+        QVERIFY(reloaded.entries().isEmpty());
+    }
+    void permissionStoreRejectsTamperedFile()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("permissions.json");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[{\"origin\":\"https://ok.example\",\"key\":\"camera\",\"decision\":\"allow\"},"
+                "{\"origin\":\"https://ok.example\",\"key\":\"screen\",\"decision\":\"allow\"},"
+                "{\"origin\":\"javascript:alert(1)\",\"key\":\"camera\",\"decision\":\"allow\"},"
+                "{\"origin\":\"https://ok.example/path\",\"key\":\"camera\",\"decision\":\"deny\"},"
+                "{\"origin\":\"https://bad.example\",\"key\":\"nope\",\"decision\":\"allow\"},"
+                "{\"origin\":\"https://x.example\",\"key\":\"camera\",\"decision\":\"maybe\"}]");
+        f.close();
+        PermissionStore store(path);
+        QCOMPARE(store.entries().size(), qsizetype(1));  // only the first line is valid
+        QCOMPARE(store.entries().first().key, QString("camera"));
+
+        PermissionStore memoryOnly{QString()};  // private windows: nothing written
+        QVERIFY(memoryOnly.set(QUrl("https://a.example"), "camera", PermissionDecision::Deny));
+        QCOMPARE(memoryOnly.entries().size(), qsizetype(1));
     }
 
 };

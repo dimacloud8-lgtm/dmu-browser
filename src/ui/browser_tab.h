@@ -78,6 +78,15 @@ public:
     void markActive() { idle_.restart(); }
     qint64 idleMilliseconds() const { return idle_.elapsed(); }
 
+    // Pinned tabs stay at the left, show a short label and are not closed by the "x" button.
+    bool isPinned() const { return pinned_; }
+    void setPinned(bool pinned) { pinned_ = pinned; }
+
+    // Reader mode: the page this reader view was made from (empty when not reading).
+    const QUrl &readerOrigin() const { return readerOrigin_; }
+    void setReaderOrigin(const QUrl &origin) { readerOrigin_ = origin; }
+    bool isReader() const { return !readerOrigin_.isEmpty(); }
+
     // Lazy session restore: the URL is loaded when the tab is first shown.
     void setDeferredUrl(const QUrl &url) { deferredUrl_ = url; }
     bool hasDeferredUrl() const { return !deferredUrl_.isEmpty(); }
@@ -120,6 +129,8 @@ private:
     QSplitter *contentSplitter_{};
     SplitPane *pane_{};
     QUrl deferredUrl_;
+    QUrl readerOrigin_;
+    bool pinned_{false};
     QElapsedTimer idle_;
     TabServices services_;
     std::function<QUrl(const QString &)> resolver_;

@@ -19,7 +19,7 @@ target_link_libraries(dmu_integration PRIVATE dmu_core Qt6::Test Qt6::WebEngineW
 target_include_directories(dmu_integration PRIVATE ../src)
 
 # Widget tests (offscreen): dialogs and panels without the browser engine.
-add_executable(dmu_ui_tests ui/test_ui.cpp ../src/ui/library_dialog.cpp ../src/ui/theme.cpp ../src/ui/appearance_dialog.cpp ../src/ui/region_selector.cpp ../src/ui/screenshot_dialog.cpp ../src/ui/tab_search_dialog.cpp ../src/net/download_manager.cpp)
+add_executable(dmu_ui_tests ui/test_ui.cpp ../src/ui/library_dialog.cpp ../src/ui/theme.cpp ../src/ui/appearance_dialog.cpp ../src/ui/region_selector.cpp ../src/ui/screenshot_dialog.cpp ../src/ui/tab_search_dialog.cpp ../src/ui/permissions_dialog.cpp ../src/net/download_manager.cpp)
 target_link_libraries(dmu_ui_tests PRIVATE dmu_core Qt6::Test Qt6::Widgets)
 target_include_directories(dmu_ui_tests PRIVATE ../src)
 add_test(NAME dmu_ui_tests COMMAND dmu_ui_tests -o ${CMAKE_BINARY_DIR}/test-results/dmu_ui_tests.txt,txt -o -,txt)

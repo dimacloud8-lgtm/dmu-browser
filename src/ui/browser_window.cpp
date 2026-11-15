@@ -2,6 +2,7 @@
 
 #include "core/app_info.h"
 #include "core/json_io.h"
+#include "core/reader.h"
 #include "core/translate.h"
 #include "core/url_utils.h"
 #include "data/url_record_store.h"
@@ -15,6 +16,8 @@
 #include "ui/region_selector.h"
 #include "ui/screenshot_dialog.h"
 #include "ui/cookies_dialog.h"
+#include "data/permission_store.h"
+#include "ui/permissions_dialog.h"
 #include "ui/extensions_dialog.h"
 #include "ui/tab_search_dialog.h"
 #include "net/text_translator.h"
@@ -140,6 +143,9 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     downloads_ = new DownloadManager(this, this);
 
     const QString persistentRoot = options_.isEphemeral() ? QString() : profileRoot_;
+    permissions_ = new PermissionStore(
+        persistentRoot.isEmpty() ? QString() : persistentRoot + "/permissions.json", this);
+    prompter_->setStore(permissions_);
     bookmarks_ = new UrlRecordStore(
         persistentRoot.isEmpty() ? QString() : persistentRoot + "/bookmarks.json", 2000, this);
     history_ = new UrlRecordStore(
@@ -167,9 +173,17 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         updateWindowTitle();
         refreshTranslateBar();
         if (splitButton_) splitButton_->setChecked(currentTab() && currentTab()->isSplit());
+        updateReaderButton();
         scheduleSessionSave();
     });
-    connect(tabs_, &QTabWidget::tabCloseRequested, this, &BrowserWindow::closeTab);
+    connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        const BrowserTab *tab = tabAt(index);
+        if (tab && tab->isPinned()) {  // the "x" never closes a pinned tab by accident
+            statusBar()->showMessage(QStringLiteral("Вкладку закріплено: відкріпіть її або натисніть Ctrl+W."), StatusTimeoutMs);
+            return;
+        }
+        closeTab(index);
+    });
     connect(tabs_, &TabWidget::tabContextMenuRequested, this, &BrowserWindow::showTabMenu);
     {
         auto *newTab = new QToolButton(tabs_);
@@ -364,6 +378,8 @@ void BrowserWindow::setupToolbar()
             menu->addAction(QStringLiteral("Текст сторінки надсилається в Google Translate"))->setEnabled(false);
         });
     }
+    readerButton_ = makeButton(QStringLiteral("📖"), QStringLiteral("Режим читання (F9)"));
+    readerButton_->setCheckable(true);
     splitButton_ = makeButton(QStringLiteral("◫"), QStringLiteral("Розділений екран (Ctrl+Shift+2)"));
     splitButton_->setCheckable(true);
     bookmarkButton_ = makeButton(QStringLiteral("☆"), QStringLiteral("Додати в закладки (Ctrl+D)"));
@@ -386,6 +402,7 @@ void BrowserWindow::setupToolbar()
     connect(homeButton, &QToolButton::clicked, this, [this] { goHome(currentTab()); });
     connect(bookmarkButton_, &QToolButton::clicked, this, &BrowserWindow::toggleBookmark);
     connect(splitButton_, &QToolButton::clicked, this, &BrowserWindow::toggleSplitScreen);
+    connect(readerButton_, &QToolButton::clicked, this, &BrowserWindow::toggleReader);
     connect(address_, &QLineEdit::returnPressed, this, &BrowserWindow::navigateFromAddressBar);
     connect(completer_, qOverload<const QString &>(&QCompleter::activated), this,
             [this](const QString &) { navigateFromAddressBar(); });
@@ -418,7 +435,9 @@ void BrowserWindow::setupActions()
                      [this] { showDownloads(); }));
     add(createAction("Розділений екран", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_2), [this] { toggleSplitScreen(); }));
     add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
+    add(createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
     add(createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
+    add(createAction("Дозволи сайтів…", {}, [this] { openPermissions(); }));
     add(createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
     add(createAction("Оформлення…", {}, [this] { openAppearance(); }));
     add(createAction("Розширення…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), [this] { showExtensions(); }));
@@ -571,7 +590,7 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (tab == currentTab()) refreshTranslateBar();
     });
     connect(tab->view(), &QWebEngineView::loadStarted, this, [this, tab] {
-        if (tab == currentTab()) refreshTranslateBar();
+        if (tab == currentTab()) { refreshTranslateBar(); updateReaderButton(); }
     });
     connect(tab, &BrowserTab::httpsLoadFailed, this,
             [this, tab](const QUrl &failed) { offerHttpFallback(tab, failed); });
@@ -878,6 +897,8 @@ void BrowserWindow::showTabMenu(int index, const QPoint &globalPos)
     menu.addAction(QStringLiteral("Дублювати"), this, [this, tab] {
         if (!tab->isInternal()) openTab(tab->url());
     })->setEnabled(!tab->isInternal());
+    menu.addAction(tab->isPinned() ? QStringLiteral("Відкріпити вкладку") : QStringLiteral("Закріпити вкладку"),
+                   this, [this, tab] { setTabPinned(tab, !tab->isPinned()); });
     QAction *mute = menu.addAction(QStringLiteral("Вимкнути звук"));
     mute->setCheckable(true);
     mute->setChecked(tab->page()->isAudioMuted());
@@ -943,11 +964,13 @@ void BrowserWindow::startInitialTabs()
     }
     if (settings_.restoreSession && !options_.isEphemeral()) {
         int current = 0;
-        const QStringList urls = loadSession(&current);
+        QStringList pinned;
+        const QStringList urls = loadSession(&current, &pinned);
         for (const QString &entry : urls) {
             // Restored tabs load only when they are shown for the first time.
             if (BrowserTab *tab = openTab(QUrl(), true, false)) {
                 tab->setDeferredUrl(QUrl(entry));
+                if (pinned.removeOne(entry)) tab->setPinned(true);
                 refreshTabLabel(tab);
             }
         }
@@ -1167,12 +1190,30 @@ void BrowserWindow::captureScreenshot()
     }
 }
 
+void BrowserWindow::setTabPinned(BrowserTab *tab, bool pinned)
+{
+    if (!tab || tab->isPinned() == pinned) return;
+    tab->setPinned(pinned);
+    // Pinned tabs form the leftmost group: the tab goes to the first slot after it.
+    int others = 0;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        const BrowserTab *other = tabAt(i);
+        if (other && other != tab && other->isPinned()) ++others;
+    }
+    const int from = tabs_->indexOf(tab);
+    if (from >= 0 && from != others) tabs_->tabBar()->moveTab(from, others);
+    refreshTabLabel(tab);
+    scheduleSessionSave();
+}
+
 void BrowserWindow::refreshTabLabel(BrowserTab *tab)
 {
     const int index = tabs_->indexOf(tab);
     if (index < 0) return;
     const bool asleep = tab->sleepState() != BrowserTab::SleepState::Awake;
-    tabs_->setTabText(index, (asleep ? QStringLiteral("💤 ") : QString()) + tabLabel(tab->title()));
+    const QString label = tab->isPinned() ? QStringLiteral("📌 ") + tabLabel(tab->title()).left(10)
+                                          : tabLabel(tab->title());
+    tabs_->setTabText(index, (asleep ? QStringLiteral("💤 ") : QString()) + label);
 }
 
 void BrowserWindow::activateCurrentTab()
@@ -1230,6 +1271,48 @@ void BrowserWindow::previewAppearance(const Settings &appearance)
     refreshStartPages();
 }
 
+void BrowserWindow::updateReaderButton()
+{
+    if (readerButton_) readerButton_->setChecked(currentTab() && currentTab()->isReader());
+}
+
+void BrowserWindow::toggleReader()
+{
+    BrowserTab *tab = currentTab();
+    if (!tab) return;
+    if (tab->isReader()) {  // leave reader mode: back to the original page
+        const QUrl origin = tab->readerOrigin();
+        tab->setReaderOrigin({});
+        tab->load(origin);
+        updateReaderButton();
+        return;
+    }
+    const QString scheme = tab->url().scheme().toLower();
+    if (tab->isInternal() || (scheme != QLatin1String("http") && scheme != QLatin1String("https"))) {
+        statusBar()->showMessage(QStringLiteral("Режим читання доступний для веб-сторінок."), StatusTimeoutMs);
+        updateReaderButton();
+        return;
+    }
+
+    const QUrl url = tab->url();
+    QPointer<BrowserTab> guard(tab);
+    tab->page()->runJavaScript(reader::extractScript(), QWebEngineScript::ApplicationWorld,
+        [this, guard, url](const QVariant &value) {
+            if (!guard || guard->url() != url) return;
+            QString error;
+            const auto article = reader::parseArticle(value.toString(), &error);
+            if (!article) {
+                statusBar()->showMessage(error, StatusTimeoutMs);
+                updateReaderButton();
+                return;
+            }
+            guard->setReaderOrigin(url);
+            guard->showInternalHtml(reader::renderHtml(*article, url, theme::effectiveDark(settings_.themeMode),
+                                                       theme::effectiveAccent(settings_).name()));
+            updateReaderButton();
+        });
+}
+
 void BrowserWindow::searchTabs()
 {
     QList<TabSearchDialog::Entry> entries;
@@ -1242,6 +1325,12 @@ void BrowserWindow::searchTabs()
     if (dialog.exec() == QDialog::Accepted && dialog.chosenIndex() >= 0) {
         tabs_->setCurrentIndex(dialog.chosenIndex());
     }
+}
+
+void BrowserWindow::openPermissions()
+{
+    PermissionsDialog dialog(permissions_, this);
+    dialog.exec();
 }
 
 void BrowserWindow::openCookies()
@@ -1431,17 +1520,22 @@ void BrowserWindow::saveSession()
 {
     if (options_.isEphemeral() || !policy_.allowHistory) return;
     QJsonArray urls;
+    QJsonArray pinned;
     for (int i = 0; i < tabs_->count(); ++i) {
         const BrowserTab *tab = tabAt(i);
-        if (tab && !tab->isInternal() && tab->url().isValid()) {
-            urls.append(tab->url().toString(QUrl::FullyEncoded));
+        if (!tab) continue;
+        // A reader view is stored as the page it was made from.
+        const QUrl url = tab->isReader() ? tab->readerOrigin() : tab->url();
+        if ((tab->isReader() || !tab->isInternal()) && url.isValid()) {
+            urls.append(url.toString(QUrl::FullyEncoded));
+            if (tab->isPinned()) pinned.append(url.toString(QUrl::FullyEncoded));
         }
     }
     writeJsonAtomic(sessionPath(), QJsonDocument(QJsonObject{
-        {"tabs", urls}, {"current", tabs_->currentIndex()}}));
+        {"tabs", urls}, {"pinned", pinned}, {"current", tabs_->currentIndex()}}));
 }
 
-QStringList BrowserWindow::loadSession(int *currentIndex) const
+QStringList BrowserWindow::loadSession(int *currentIndex, QStringList *pinned) const
 {
     QStringList urls;
     const auto document = readJsonFile(sessionPath());
@@ -1454,6 +1548,9 @@ QStringList BrowserWindow::loadSession(int *currentIndex) const
             && urls.size() < MaximumTabs) {
             urls.append(url.toString(QUrl::FullyEncoded));
         }
+    }
+    if (pinned) {
+        for (const QJsonValue &value : document->object().value("pinned").toArray()) pinned->append(value.toString());
     }
     if (currentIndex) *currentIndex = document->object().value("current").toInt();
     return urls;

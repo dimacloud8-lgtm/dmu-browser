@@ -2,6 +2,8 @@
 #include "net/download_manager.h"
 #include "ui/library_dialog.h"
 #include "ui/appearance_dialog.h"
+#include "data/permission_store.h"
+#include "ui/permissions_dialog.h"
 #include "ui/region_selector.h"
 #include "ui/screenshot_dialog.h"
 #include "ui/tab_search_dialog.h"
@@ -11,6 +13,8 @@
 #include <QAbstractButton>
 #include <QDateTime>
 #include <QFile>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QRadioButton>
@@ -249,6 +253,28 @@ private slots:
         TabSearchDialog cancelled(entries);
         cancelled.reject();
         QCOMPARE(cancelled.chosenIndex(), -1);
+    }
+
+    void permissionsDialogListsAndRevokes()
+    {
+        PermissionStore store{QString()};
+        store.set(QUrl("https://a.example"), "camera", PermissionDecision::Allow);
+        store.set(QUrl("https://b.example"), "geolocation", PermissionDecision::Deny);
+
+        PermissionsDialog dialog(&store);
+        auto *table = dialog.findChild<QTableWidget *>();
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(0, 1)->text(), QString("Камера"));
+        QCOMPARE(table->item(0, 2)->text(), QString("Дозволено"));
+        QCOMPARE(table->item(1, 2)->text(), QString("Заблоковано"));
+
+        table->selectRow(0);
+        for (auto *button : dialog.findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("Скасувати вибране")) button->click();
+        }
+        QCOMPARE(store.entries().size(), qsizetype(1));
+        QCOMPARE(table->rowCount(), 1);  // the table follows the store
+        QCOMPARE(table->item(0, 0)->text(), QString("https://b.example"));
     }
 };
 
