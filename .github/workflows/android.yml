@@ -2,9 +2,7 @@ name: build-android
 
 on:
   push:
-    paths: ["android/**", "VERSION", ".github/workflows/android.yml"]
   pull_request:
-    paths: ["android/**", "VERSION", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:

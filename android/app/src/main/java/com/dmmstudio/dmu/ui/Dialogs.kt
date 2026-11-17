@@ -62,9 +62,6 @@ private fun PermissionDialog(prompt: PermissionPrompt) {
 @Composable
 private fun JsDialog(request: JsDialogRequest) {
     var text by remember(request) { mutableStateOf(request.defaultValue) }
-    val dismiss: (@Composable () -> Unit)? =
-        if (request.kind == JsDialogRequest.Kind.Alert) null
-        else @Composable { TextButton(onClick = request.cancel) { Text("Скасувати") } }
     AlertDialog(
         onDismissRequest = request.cancel,
         title = { Text(request.origin) },
@@ -77,7 +74,11 @@ private fun JsDialog(request: JsDialogRequest) {
             }
         },
         confirmButton = { TextButton(onClick = { request.confirm(text) }) { Text("OK") } },
-        dismissButton = dismiss,
+        dismissButton = {
+            if (request.kind != JsDialogRequest.Kind.Alert) {
+                TextButton(onClick = request.cancel) { Text("Скасувати") }
+            }
+        },
     )
 }
 
