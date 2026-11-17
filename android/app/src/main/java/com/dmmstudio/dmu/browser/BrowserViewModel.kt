@@ -117,6 +117,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     /** Set by MainActivity. */
     var launchFileChooser: ((Intent) -> Unit)? = null
+    var launchVoice: ((Intent) -> Unit)? = null
     var requestRuntimePermissions: ((Array<String>, (Boolean) -> Unit) -> Unit)? = null
 
     init {
@@ -392,12 +393,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         return when (val nav = decideNavigation(tab, url, method, hasGesture)) {
             Nav.Consumed -> true
             is Nav.Redirect -> { view.loadUrl(nav.url, privacyHeaders()); true }
-            Nav.Proceed -> {
-                // Add GPC/DNT to link navigations (subresources get them through the document-start script).
-                if (hasGesture && method == "GET" && settings.sendGpc && headers.keys.none { it.equals("Sec-GPC", true) } &&
-                    ParsedUrl.parse(url)?.isHttp == true
-                ) { view.loadUrl(url, privacyHeaders()); true } else false
-            }
+            // Never re-issue link clicks with loadUrl: that rewrites WebView's back stack and makes Back leave the app.
+            Nav.Proceed -> false
         }
     }
 
@@ -668,6 +665,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun openDownloads() {
         launchExternal(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    // ---------- voice search ----------
+
+    fun voiceSearchAvailable(tab: TabState?): Boolean = tab != null && tab.mode != TabMode.Tor
+
+    /** Uses the system speech recognizer (no RECORD_AUDIO permission needed by the app). */
+    fun startVoiceSearch() {
+        val tab = selected
+        if (!voiceSearchAvailable(tab)) return toast("Голосовий пошук вимкнено в Tor-сесії (аудіо йде до сервісу розпізнавання)")
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Скажіть запит")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        try {
+            launchVoice?.invoke(intent) ?: toast("Голосовий пошук недоступний")
+        } catch (_: ActivityNotFoundException) {
+            toast("На пристрої немає сервісу розпізнавання мовлення")
+        }
+    }
+
+    fun onVoiceResult(resultCode: Int, data: Intent?) {
+        if (resultCode != Activity.RESULT_OK) return
+        val text = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
+        val tab = selected ?: return
+        if (text.isEmpty()) return toast("Нічого не розпізнано")
+        navigate(tab, text)
     }
 
     // ---------- long-press menu ----------

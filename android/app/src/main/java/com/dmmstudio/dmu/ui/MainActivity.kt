@@ -27,11 +27,16 @@ class MainActivity : ComponentActivity() {
         vm.onFileChooserResult(it.resultCode, it.data)
     }
 
+    private val voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        vm.onVoiceResult(it.resultCode, it.data)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         vm.attachActivity(this)
         vm.launchFileChooser = { fileLauncher.launch(it) }
+        vm.launchVoice = { voiceLauncher.launch(it) }
         vm.requestRuntimePermissions = { permissions, callback ->
             runtimeCallback = callback
             permissionLauncher.launch(permissions)

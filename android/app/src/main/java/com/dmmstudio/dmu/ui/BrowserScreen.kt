@@ -70,6 +70,7 @@ import kotlinx.coroutines.delay
 fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
     val activity = LocalContext.current as Activity
     val fullscreen = vm.customView
+    val lastBackMs = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
 
     // System bars follow the video's fullscreen state.
     LaunchedEffect(fullscreen != null) {
@@ -88,7 +89,15 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             vm.findVisible -> vm.closeFind()
             tab != null && vm.goBack(tab) -> Unit
             tab != null && vm.tabs.count { it.mode == tab.mode } > 1 -> vm.closeTab(tab)
-            else -> activity.moveTaskToBack(true)
+            else -> {
+                // Last page of the last tab: require a second press so Back never exits by accident.
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastBackMs.longValue < 2_000) activity.moveTaskToBack(true)
+                else {
+                    lastBackMs.longValue = now
+                    vm.toast("Натисніть «Назад» ще раз для виходу")
+                }
+            }
         }
     }
 
@@ -225,6 +234,9 @@ private fun AddressBar(vm: BrowserViewModel, tab: TabState, modifier: Modifier) 
                 inner()
             },
         )
+        if (!focused && vm.voiceSearchAvailable(tab)) {
+            Text("🎤", fontSize = 18.sp, modifier = Modifier.padding(start = 10.dp).clickable { vm.startVoiceSearch() })
+        }
         if (tab.blockedRequests > 0 && !focused) {
             Text("🛡${tab.blockedRequests}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), modifier = Modifier.padding(start = 8.dp))
         }
@@ -344,6 +356,14 @@ private fun StartPage(vm: BrowserViewModel, tab: TabState) {
             tab.mode == TabMode.Tor -> "Tor-сесія: увесь трафік вкладок іде через SOCKS-проксі Tor. Це не Tor Browser: захисту від fingerprinting немає."
             tab.mode == TabMode.Private -> "Приватна вкладка: історія, cookie й кеш не зберігаються."
             else -> "Приватність за замовчуванням: HTTPS-only, блокування трекерів."
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 20.dp).clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Пошук або адреса", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+            if (vm.voiceSearchAvailable(tab)) Text("🎤", fontSize = 22.sp, modifier = Modifier.clickable { vm.startVoiceSearch() })
         }
         Text(note, Modifier.padding(vertical = 16.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
         if (tab.mode == TabMode.Normal) {
