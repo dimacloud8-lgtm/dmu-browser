@@ -1,5 +1,19 @@
 <RCC>
     <qresource prefix="/icons">
-        <file>icons/dmu.png</file>
+        <file alias="dmu.png">icons/dmu.png</file>
+    </qresource>
+    <qresource prefix="/backgrounds">
+        <file alias="neon_shield.jpg">backgrounds/neon_shield.jpg</file>
+        <file alias="app_icon.jpg">backgrounds/app_icon.jpg</file>
+        <file alias="cyber_grid.jpg">backgrounds/cyber_grid.jpg</file>
+        <file alias="aurora.jpg">backgrounds/aurora.jpg</file>
+        <file alias="circuit.jpg">backgrounds/circuit.jpg</file>
+        <file alias="dawn.jpg">backgrounds/dawn.jpg</file>
+        <file alias="th_neon_shield.jpg">backgrounds/th_neon_shield.jpg</file>
+        <file alias="th_app_icon.jpg">backgrounds/th_app_icon.jpg</file>
+        <file alias="th_cyber_grid.jpg">backgrounds/th_cyber_grid.jpg</file>
+        <file alias="th_aurora.jpg">backgrounds/th_aurora.jpg</file>
+        <file alias="th_circuit.jpg">backgrounds/th_circuit.jpg</file>
+        <file alias="th_dawn.jpg">backgrounds/th_dawn.jpg</file>
     </qresource>
 </RCC>

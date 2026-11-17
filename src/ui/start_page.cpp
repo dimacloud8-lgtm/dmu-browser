@@ -60,11 +60,16 @@ QString themeCss(const StartPageModel &model)
     }
     if (dataUrl.match(model.backgroundDataUrl).hasMatch()) {
         const bool darkCards = model.explicitScheme && model.dark;
+        const double dim = qBound(0, model.backgroundDim, 80) / 100.0;
+        const QString veilColor = model.backgroundLight ? QStringLiteral("255,255,255") : QStringLiteral("0,0,0");
+        const QString veil = QStringLiteral("rgba(%1,%2)").arg(veilColor, QString::number(model.backgroundLight ? dim * 0.5 : dim, 'f', 2));
+        const QString heading = model.backgroundLight
+            ? QStringLiteral("h1,footer{color:#14161a;opacity:.95;text-shadow:0 1px 8px rgba(255,255,255,.7)}")
+            : QStringLiteral("h1,footer{color:#fff;opacity:.95;text-shadow:0 1px 8px rgba(0,0,0,.65)}");
         css += QStringLiteral(
-            "body{background:linear-gradient(rgba(0,0,0,.25),rgba(0,0,0,.25)),url(%1) center/cover fixed no-repeat}"
-            "h1,footer{color:#fff;opacity:.95;text-shadow:0 1px 8px rgba(0,0,0,.65)}"
-            ".tile,input[type=search]{background:%2;color:%3}")
-                   .arg(model.backgroundDataUrl,
+            "body{background:linear-gradient(%1,%1),url(%2) center/cover fixed no-repeat}%3"
+            ".tile,input[type=search]{background:%4;color:%5}")
+                   .arg(veil, model.backgroundDataUrl, heading,
                         darkCards ? QStringLiteral("rgba(20,22,26,.78)") : QStringLiteral("rgba(255,255,255,.84)"),
                         darkCards ? QStringLiteral("#e8eaed") : QStringLiteral("#1b1d21"));
     }

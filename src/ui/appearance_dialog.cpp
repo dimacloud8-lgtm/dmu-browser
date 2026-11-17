@@ -13,9 +13,12 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
+#include <QIcon>
 #include <QPixmap>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -66,24 +69,73 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
     colorLayout->addWidget(fromImage_, 1, 0, 1, column);
     layout->addWidget(colorBox);
 
-    // --- image theme
-    auto *imageBox = new QGroupBox(QStringLiteral("Тема зображення"), this);
+    // --- ready-made themes (mode + accent + background in one click)
+    auto *presetBox = new QGroupBox(QStringLiteral("Готові теми"), this);
+    auto *presetLayout = new QHBoxLayout(presetBox);
+    for (const theme::ThemePreset &preset : theme::themePresets()) {
+        auto *button = new QToolButton(presetBox);
+        button->setText(preset.name);
+        button->setToolTip(preset.name);
+        button->setIcon(QIcon(theme::backgroundResourcePath(preset.background, true)));
+        button->setIconSize(QSize(96, 60));
+        button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        presetLayout->addWidget(button);
+        connect(button, &QToolButton::clicked, this, [this, preset] { applyPreset(preset); });
+    }
+    presetLayout->addStretch(1);
+    layout->insertWidget(0, presetBox);
+
+    // --- start-page background
+    auto *imageBox = new QGroupBox(QStringLiteral("Фон стартової сторінки"), this);
     auto *imageLayout = new QVBoxLayout(imageBox);
-    imageLabel_ = new QLabel(imageBox);
-    imageLabel_->setMinimumHeight(110);
-    imageLabel_->setAlignment(Qt::AlignCenter);
-    imageLabel_->setFrameShape(QFrame::StyledPanel);
+    auto *grid = new QGridLayout;
+    backgrounds_ = new QButtonGroup(this);
+    constexpr int Columns = 4;
+    int index = 0;
+    const auto addTile = [&](const QString &id, const QString &title, const QString &thumbnail) {
+        auto *tile = new QToolButton(imageBox);
+        tile->setCheckable(true);
+        tile->setText(title);
+        tile->setToolTip(title);
+        tile->setProperty("backgroundId", id);
+        tile->setIconSize(QSize(120, 75));
+        tile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        if (!thumbnail.isEmpty()) tile->setIcon(QIcon(thumbnail));
+        backgrounds_->addButton(tile);
+        grid->addWidget(tile, index / Columns, index % Columns);
+        ++index;
+        return tile;
+    };
+    const auto none = addTile(QStringLiteral("none"), QStringLiteral("Без фону"), {});
+    connect(none, &QToolButton::clicked, this, [this] { selectBackground(QStringLiteral("none")); });
+    for (const theme::Background &background : theme::backgrounds()) {
+        const auto tile = addTile(background.id, background.name, theme::backgroundResourcePath(background.id, true));
+        connect(tile, &QToolButton::clicked, this, [this, id = background.id] { selectBackground(id); });
+    }
+    customTile_ = addTile(QStringLiteral("custom"), QStringLiteral("Своє фото…"), {});
+    connect(customTile_, &QToolButton::clicked, this, [this] {
+        if (settings_.backgroundImage.isEmpty()) chooseImage();
+        else selectBackground(QStringLiteral("custom"));
+    });
+    backgrounds_->setExclusive(true);
+    imageLayout->addLayout(grid);
+
     auto *imageButtons = new QHBoxLayout;
-    auto *choose = new QPushButton(QStringLiteral("Вибрати зображення…"), imageBox);
-    auto *remove = new QPushButton(QStringLiteral("Прибрати"), imageBox);
+    auto *choose = new QPushButton(QStringLiteral("Вибрати своє зображення…"), imageBox);
+    removeButton_ = new QPushButton(QStringLiteral("Видалити своє зображення"), imageBox);
     imageButtons->addWidget(choose);
-    imageButtons->addWidget(remove);
+    imageButtons->addWidget(removeButton_);
     imageButtons->addStretch(1);
-    auto *hint = new QLabel(QStringLiteral("Зображення показується на стартовій сторінці."), imageBox);
-    hint->setStyleSheet(QStringLiteral("opacity:0.7"));
-    imageLayout->addWidget(imageLabel_);
     imageLayout->addLayout(imageButtons);
-    imageLayout->addWidget(hint);
+
+    dimLabel_ = new QLabel(imageBox);
+    dim_ = new QSlider(Qt::Horizontal, imageBox);
+    dim_->setRange(0, 80);
+    dim_->setSingleStep(5);
+    dim_->setPageStep(10);
+    dim_->setValue(settings_.backgroundDim);
+    imageLayout->addWidget(dimLabel_);
+    imageLayout->addWidget(dim_);
     layout->addWidget(imageBox);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -106,11 +158,16 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
         if (chosen.isValid()) setAccent(chosen);
     });
     connect(fromImage_, &QCheckBox::toggled, this, [this](bool on) {
-        settings_.accentFromImage = on && !settings_.backgroundImage.isEmpty();
+        settings_.accentFromImage = on && !theme::startBackgroundImage(settings_).isNull();
         emitPreview();
     });
     connect(choose, &QPushButton::clicked, this, &AppearanceDialog::chooseImage);
-    connect(remove, &QPushButton::clicked, this, &AppearanceDialog::removeImage);
+    connect(removeButton_, &QPushButton::clicked, this, &AppearanceDialog::removeImage);
+    connect(dim_, &QSlider::valueChanged, this, [this](int value) {
+        settings_.backgroundDim = (value + 2) / 5 * 5;  // 5 % steps
+        syncControls();
+        emitPreview();
+    });
 
     // select the swatch matching the current accent, if any
     for (QAbstractButton *button : swatches_->buttons()) {
@@ -118,7 +175,8 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
             button->setChecked(true);
         }
     }
-    refreshPreview();
+    refreshBackgrounds();
+    syncControls();
 }
 
 void AppearanceDialog::setAccent(const QColor &color)
@@ -135,45 +193,100 @@ void AppearanceDialog::setAccent(const QColor &color)
     emitPreview();
 }
 
+void AppearanceDialog::applyPreset(const theme::ThemePreset &preset)
+{
+    settings_.themeMode = preset.mode;
+    settings_.accentColor = preset.accent.name();
+    settings_.accentFromImage = false;
+    settings_.startBackground = preset.background;
+    {
+        const QSignalBlocker lightBlock(light_), darkBlock(dark_), systemBlock(system_);
+        (preset.mode == QLatin1String("dark") ? dark_ : light_)->setChecked(true);
+    }
+    swatches_->setExclusive(false);
+    for (QAbstractButton *button : swatches_->buttons()) {
+        button->setChecked(button->property("color").toString().compare(preset.accent.name(), Qt::CaseInsensitive) == 0);
+    }
+    swatches_->setExclusive(true);
+    syncControls();
+    emitPreview();
+}
+
+void AppearanceDialog::selectBackground(const QString &id)
+{
+    settings_.startBackground = id;
+    if (theme::startBackgroundImage(settings_).isNull()) settings_.accentFromImage = false;
+    syncControls();
+    emitPreview();
+}
+
 void AppearanceDialog::chooseImage()
 {
     const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("Зображення для теми"), QString(),
         QStringLiteral("Зображення (*.jpg *.jpeg *.png *.bmp *.webp)"));
-    if (file.isEmpty()) return;
+    if (file.isEmpty()) {
+        refreshBackgrounds();  // a cancelled pick must not leave the tile checked
+        return;
+    }
     QString error;
     if (!theme::importBackground(file, destination_, &error)) {
         QMessageBox::warning(this, windowTitle(), error);
+        refreshBackgrounds();
         return;
     }
     settings_.backgroundImage = destination_;
-    refreshPreview();
+    settings_.startBackground = QStringLiteral("custom");
+    refreshBackgrounds();
+    syncControls();
     emitPreview();
 }
 
 void AppearanceDialog::removeImage()
 {
-    settings_.backgroundImage.clear();
-    settings_.accentFromImage = false;
     QFile::remove(destination_);
-    refreshPreview();
+    settings_.backgroundImage.clear();
+    if (settings_.startBackground == QLatin1String("custom")) {
+        settings_.startBackground = QStringLiteral("none");
+        settings_.accentFromImage = false;
+    }
+    refreshBackgrounds();
+    syncControls();
     emitPreview();
 }
 
-void AppearanceDialog::refreshPreview()
+// Thumbnail of the user's own image on its tile.
+void AppearanceDialog::refreshBackgrounds()
 {
-    const bool hasImage = !settings_.backgroundImage.isEmpty();
+    const bool hasCustom = !settings_.backgroundImage.isEmpty();
+    if (hasCustom) {
+        const QPixmap pixmap(settings_.backgroundImage);
+        customTile_->setIcon(QIcon(pixmap.scaled(QSize(240, 150), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)));
+    } else {
+        customTile_->setIcon(QIcon());
+    }
+    removeButton_->setEnabled(hasCustom);
+    syncControls();
+}
+
+// Brings checkable controls in line with settings_.
+void AppearanceDialog::syncControls()
+{
+    for (QAbstractButton *button : backgrounds_->buttons()) {
+        const QSignalBlocker block(button);
+        button->setChecked(button->property("backgroundId").toString() == settings_.startBackground);
+    }
+    const bool hasImage = !theme::startBackgroundImage(settings_).isNull();
     fromImage_->setEnabled(hasImage);
     {
         const QSignalBlocker block(fromImage_);
         fromImage_->setChecked(hasImage && settings_.accentFromImage);
     }
-    if (hasImage) {
-        const QPixmap pixmap(settings_.backgroundImage);
-        imageLabel_->setPixmap(pixmap.scaledToHeight(110, Qt::SmoothTransformation));
-    } else {
-        imageLabel_->setPixmap(QPixmap());
-        imageLabel_->setText(QStringLiteral("Зображення не вибрано"));
+    dim_->setEnabled(hasImage);
+    {
+        const QSignalBlocker block(dim_);
+        dim_->setValue(settings_.backgroundDim);
     }
+    dimLabel_->setText(QStringLiteral("Затемнення фону: %1 %").arg(settings_.backgroundDim));
 }
 
 void AppearanceDialog::emitPreview()

@@ -962,6 +962,7 @@ private slots:
         QSettings raw(path, QSettings::IniFormat);
         raw.setValue("themeMode", "rainbow");
         raw.setValue("accentColor", "red;}body{display:none");
+        raw.setValue("startBackground", "custom");
         raw.setValue("backgroundImage", "/definitely/missing.jpg");
         raw.setValue("accentFromImage", true);
         raw.sync();
@@ -970,6 +971,61 @@ private slots:
         QCOMPARE(bad.accentColor, Settings().accentColor);
         QVERIFY(bad.backgroundImage.isEmpty());
         QVERIFY(!bad.accentFromImage);
+    }
+
+    void startBackgroundSettingsAndCompatibility()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        Settings s;
+        s.startBackground = "aurora";
+        s.backgroundDim = 40;
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QCOMPARE(loaded.startBackground, QString("aurora"));
+        QCOMPARE(loaded.backgroundDim, 40);
+
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("startBackground", "../../etc/passwd");
+        raw.setValue("backgroundDim", 500);
+        raw.sync();
+        const Settings bad = loadSettings(path);
+        QCOMPARE(bad.startBackground, Settings().startBackground);  // unknown id => default
+        QCOMPARE(bad.backgroundDim, 80);                            // clamped
+
+        raw.setValue("startBackground", "custom");                  // custom without an image
+        raw.sync();
+        QCOMPARE(loadSettings(path).startBackground, QString("none"));
+
+        // A settings file from before built-in backgrounds: a stored image means "custom".
+        const QString image = dir.filePath("bg.jpg");
+        QVERIFY(QImage(8, 8, QImage::Format_RGB32).save(image, "JPEG"));
+        QSettings legacy(dir.filePath("legacy.ini"), QSettings::IniFormat);
+        legacy.setValue("backgroundImage", image);
+        legacy.sync();
+        QCOMPARE(loadSettings(dir.filePath("legacy.ini")).startBackground, QString("custom"));
+        QVERIFY(isValidStartBackground("none") && isValidStartBackground("dawn"));
+        QVERIFY(!isValidStartBackground("x"));
+    }
+
+    void startPageLightBackgroundAndDim()
+    {
+        StartPageModel dark;
+        dark.backgroundDataUrl = "data:image/jpeg;base64,/9j/4AAQ";
+        dark.backgroundDim = 40;
+        const QString darkHtml = buildStartPageHtml(dark);
+        QVERIFY(darkHtml.contains("rgba(0,0,0,0.40)"));
+        QVERIFY(darkHtml.contains("h1,footer{color:#fff"));
+
+        StartPageModel light = dark;
+        light.backgroundLight = true;
+        const QString lightHtml = buildStartPageHtml(light);
+        QVERIFY(lightHtml.contains("rgba(255,255,255,0.20)"));
+        QVERIFY(lightHtml.contains("h1,footer{color:#14161a"));
+
+        StartPageModel clamped = dark;
+        clamped.backgroundDim = 999;
+        QVERIFY(buildStartPageHtml(clamped).contains("rgba(0,0,0,0.80)"));
     }
 
     // ---- reader mode

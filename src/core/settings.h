@@ -27,9 +27,16 @@ struct Settings {
     // Appearance
     QString themeMode{QStringLiteral("system")};   // system | light | dark
     QString accentColor{QStringLiteral("#2f6df6")};  // #RRGGBB
-    QString backgroundImage;                       // copy inside the profile; empty = none
+    QString backgroundImage;                       // custom image: copy inside the profile; empty = none
     bool accentFromImage{false};                   // take the accent from the image
+    QString startBackground{QStringLiteral("neon_shield")};  // none | built-in id | custom
+    int backgroundDim{25};                         // 0..80, % of the darkening layer over the background
 };
+
+// Built-in start-page backgrounds (same set as the Android app). "none" and
+// "custom" are valid values of Settings::startBackground but are not built in.
+const QStringList &builtInBackgroundIds();
+bool isValidStartBackground(const QString &id);
 
 Settings loadSettings(const QString &path);
 bool saveSettings(const QString &path, const Settings &settings);

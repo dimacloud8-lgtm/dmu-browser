@@ -18,6 +18,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QRadioButton>
+#include <QSlider>
 #include <QToolButton>
 #include <QImage>
 #include <QPainter>
@@ -146,6 +147,62 @@ private slots:
         QVERIFY(!theme::importBackground(dir.filePath("missing.png"), dir.filePath("x.jpg"), &error));
         QVERIFY(theme::backgroundDataUrl(dir.filePath("bad.png")).isEmpty());  // not a JPEG
         QVERIFY(theme::backgroundDataUrl({}).isEmpty());
+    }
+
+    void builtInBackgroundsAreResolvable()
+    {
+        // Every built-in id has artwork + thumbnail, and the id list matches the settings whitelist.
+        QCOMPARE(theme::backgrounds().size(), builtInBackgroundIds().size());
+        for (const auto &background : theme::backgrounds()) {
+            QVERIFY(builtInBackgroundIds().contains(background.id));
+            QVERIFY2(!QImage(theme::backgroundResourcePath(background.id, false)).isNull(), qPrintable(background.id));
+            QVERIFY2(!QImage(theme::backgroundResourcePath(background.id, true)).isNull(), qPrintable(background.id));
+        }
+        for (const auto &preset : theme::themePresets()) QVERIFY(builtInBackgroundIds().contains(preset.background));
+        QVERIFY(theme::isLightBackground("dawn"));
+        QVERIFY(!theme::isLightBackground("aurora"));
+        QVERIFY(theme::backgroundResourcePath("../x", false).isEmpty());
+
+        Settings s;
+        s.startBackground = "circuit";
+        QVERIFY(theme::startBackgroundDataUrl(s).startsWith("data:image/jpeg;base64,"));
+        s.startBackground = "none";
+        QVERIFY(theme::startBackgroundDataUrl(s).isEmpty());
+        QVERIFY(theme::startBackgroundImage(s).isNull());
+        s.startBackground = "custom";  // no stored image
+        QVERIFY(theme::startBackgroundDataUrl(s).isEmpty());
+    }
+
+    void appearanceDialogPresetsAndBackgrounds()
+    {
+        QTemporaryDir dir;
+        Settings original;
+        QList<Settings> previews;
+        AppearanceDialog dialog(original, dir.filePath("bg.jpg"),
+                                [&previews](const Settings &s) { previews.append(s); });
+
+        QToolButton *preset = nullptr, *aurora = nullptr;
+        for (auto *button : dialog.findChildren<QToolButton *>()) {
+            if (button->toolTip() == QStringLiteral("Світанок") && !button->isCheckable()) preset = button;
+            if (button->property("backgroundId").toString() == QLatin1String("aurora")) aurora = button;
+        }
+        QVERIFY(preset && aurora);
+
+        aurora->click();
+        QCOMPARE(dialog.result().startBackground, QString("aurora"));
+        QCOMPARE(previews.last().startBackground, QString("aurora"));
+
+        preset->click();  // "Світанок": light mode + dawn background in one click
+        QCOMPARE(dialog.result().themeMode, QString("light"));
+        QCOMPARE(dialog.result().startBackground, QString("dawn"));
+        QVERIFY(!dialog.result().accentFromImage);
+
+        for (auto *slider : dialog.findChildren<QSlider *>()) slider->setValue(47);
+        QCOMPARE(dialog.result().backgroundDim, 45);  // snaps to 5 % steps
+
+        dialog.reject();
+        QCOMPARE(previews.last().startBackground, original.startBackground);
+        QCOMPARE(previews.last().themeMode, original.themeMode);
     }
 
     void appearanceDialogPreviewsAndReverts()

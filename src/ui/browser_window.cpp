@@ -945,7 +945,10 @@ void BrowserWindow::showStartPage(BrowserTab *tab)
     model.explicitScheme = settings_.themeMode != QLatin1String("system");
     model.dark = theme::effectiveDark(settings_.themeMode);
     model.accent = theme::effectiveAccent(settings_).name();
-    model.backgroundDataUrl = theme::backgroundDataUrl(settings_.backgroundImage);
+    model.backgroundDataUrl = theme::startBackgroundDataUrl(settings_);
+    model.backgroundLight = settings_.startBackground != QLatin1String("custom")
+        && theme::isLightBackground(settings_.startBackground);
+    model.backgroundDim = settings_.backgroundDim;
     tab->showInternalHtml(buildStartPageHtml(model));
 }
 
@@ -1267,6 +1270,8 @@ void BrowserWindow::previewAppearance(const Settings &appearance)
     settings_.accentColor = appearance.accentColor;
     settings_.backgroundImage = appearance.backgroundImage;
     settings_.accentFromImage = appearance.accentFromImage;
+    settings_.startBackground = appearance.startBackground;
+    settings_.backgroundDim = appearance.backgroundDim;
     theme::apply(settings_);
     refreshStartPages();
 }
@@ -1349,6 +1354,8 @@ void BrowserWindow::openAppearance()
     userSettings_.accentColor = dialog.result().accentColor;
     userSettings_.backgroundImage = dialog.result().backgroundImage;
     userSettings_.accentFromImage = dialog.result().accentFromImage;
+    userSettings_.startBackground = dialog.result().startBackground;
+    userSettings_.backgroundDim = dialog.result().backgroundDim;
     previewAppearance(userSettings_);
     if (!saveSettings(dataRoot_ + QStringLiteral("/settings.ini"), userSettings_)) {
         QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Не вдалося зберегти оформлення."));

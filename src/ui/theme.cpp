@@ -31,6 +31,46 @@ double relativeLuminance(const QColor &color)
 }
 } // namespace
 
+const QList<Background> &backgrounds()
+{
+    static const QList<Background> list{
+        {QStringLiteral("neon_shield"), QStringLiteral("Неоновий щит"), false},
+        {QStringLiteral("app_icon"), QStringLiteral("Орбіта DMU"), false},
+        {QStringLiteral("cyber_grid"), QStringLiteral("Кібер-сітка"), false},
+        {QStringLiteral("aurora"), QStringLiteral("Полярне сяйво"), false},
+        {QStringLiteral("circuit"), QStringLiteral("Схема"), false},
+        {QStringLiteral("dawn"), QStringLiteral("Світанок"), true},
+    };
+    return list;
+}
+
+const QList<ThemePreset> &themePresets()
+{
+    static const QList<ThemePreset> list{
+        {QStringLiteral("Неоновий щит"), QStringLiteral("dark"), QColor("#2f6df6"), QStringLiteral("neon_shield")},
+        {QStringLiteral("Орбіта DMU"), QStringLiteral("dark"), QColor("#00b0ff"), QStringLiteral("app_icon")},
+        {QStringLiteral("Кібер-сітка"), QStringLiteral("dark"), QColor("#ff3ea5"), QStringLiteral("cyber_grid")},
+        {QStringLiteral("Полярне сяйво"), QStringLiteral("dark"), QColor("#1de9b6"), QStringLiteral("aurora")},
+        {QStringLiteral("Схема"), QStringLiteral("dark"), QColor("#2f6df6"), QStringLiteral("circuit")},
+        {QStringLiteral("Світанок"), QStringLiteral("light"), QColor("#2f6df6"), QStringLiteral("dawn")},
+    };
+    return list;
+}
+
+QString backgroundResourcePath(const QString &id, bool thumbnail)
+{
+    if (!builtInBackgroundIds().contains(id)) return {};
+    return QStringLiteral(":/backgrounds/%1%2.jpg").arg(thumbnail ? QStringLiteral("th_") : QString(), id);
+}
+
+bool isLightBackground(const QString &id)
+{
+    for (const Background &background : backgrounds()) {
+        if (background.id == id) return background.light;
+    }
+    return false;
+}
+
 const QList<Preset> &presets()
 {
     static const QList<Preset> list{
@@ -125,10 +165,19 @@ QColor accentFromImage(const QImage &image)
     return QColor::fromHsvF(std::max(h, 0.f), std::clamp(s, 0.35f, 0.9f), std::clamp(v, 0.45f, 0.85f));
 }
 
+QImage startBackgroundImage(const Settings &settings)
+{
+    if (settings.startBackground == QLatin1String("custom")) {
+        return settings.backgroundImage.isEmpty() ? QImage() : QImage(settings.backgroundImage);
+    }
+    const QString path = backgroundResourcePath(settings.startBackground, false);
+    return path.isEmpty() ? QImage() : QImage(path);
+}
+
 QColor effectiveAccent(const Settings &settings)
 {
-    if (settings.accentFromImage && !settings.backgroundImage.isEmpty()) {
-        const QColor fromImage = accentFromImage(QImage(settings.backgroundImage));
+    if (settings.accentFromImage) {
+        const QColor fromImage = accentFromImage(startBackgroundImage(settings));
         if (fromImage.isValid()) return fromImage;
     }
     const QColor chosen(settings.accentColor);
@@ -188,6 +237,12 @@ QString backgroundDataUrl(const QString &path)
     const QByteArray bytes = file.readAll();
     if (bytes.size() < 4 || static_cast<uchar>(bytes[0]) != 0xFF || static_cast<uchar>(bytes[1]) != 0xD8) return {};  // JPEG only
     return QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(bytes.toBase64());
+}
+
+QString startBackgroundDataUrl(const Settings &settings)
+{
+    if (settings.startBackground == QLatin1String("custom")) return backgroundDataUrl(settings.backgroundImage);
+    return backgroundDataUrl(backgroundResourcePath(settings.startBackground, false));
 }
 
 } // namespace dmu::theme

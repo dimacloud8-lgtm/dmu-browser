@@ -15,6 +15,8 @@ struct StartPageModel {
     bool dark{false};             // used when explicitScheme is true
     QString accent;               // "#RRGGBB" or empty
     QString backgroundDataUrl;    // "data:image/jpeg;base64,…" or empty
+    bool backgroundLight{false};  // light artwork: dark text, white veil
+    int backgroundDim{25};        // 0..80, % of the veil
 };
 
 // Static, script-free page protected by a strict CSP. All dynamic values

@@ -10,6 +10,19 @@
 
 namespace dmu {
 
+const QStringList &builtInBackgroundIds()
+{
+    static const QStringList ids{
+        QStringLiteral("neon_shield"), QStringLiteral("app_icon"), QStringLiteral("cyber_grid"),
+        QStringLiteral("aurora"), QStringLiteral("circuit"), QStringLiteral("dawn")};
+    return ids;
+}
+
+bool isValidStartBackground(const QString &id)
+{
+    return id == QLatin1String("none") || id == QLatin1String("custom") || builtInBackgroundIds().contains(id);
+}
+
 namespace {
 QStringList sanitizedHosts(const QStringList &values)
 {
@@ -51,6 +64,8 @@ Settings loadSettings(const QString &path)
     s.accentColor = store.value("accentColor", defaults.accentColor).toString();
     s.backgroundImage = store.value("backgroundImage", defaults.backgroundImage).toString();
     s.accentFromImage = store.value("accentFromImage", defaults.accentFromImage).toBool();
+    s.startBackground = store.value("startBackground").toString();
+    s.backgroundDim = store.value("backgroundDim", defaults.backgroundDim).toInt();
 
     if (!s.homepage.isEmpty() && url::fromUserInput(s.homepage, {}).isEmpty()) {
         s.homepage.clear();
@@ -62,7 +77,19 @@ Settings loadSettings(const QString &path)
     static const QRegularExpression hexColor(QStringLiteral("^#[0-9a-fA-F]{6}$"));
     if (!hexColor.match(s.accentColor).hasMatch()) s.accentColor = defaults.accentColor;
     if (!s.backgroundImage.isEmpty() && !QFileInfo::exists(s.backgroundImage)) s.backgroundImage.clear();
-    if (s.backgroundImage.isEmpty()) s.accentFromImage = false;
+    // Files written before built-in backgrounds existed: a stored image means "custom".
+    if (!store.contains("startBackground")) {
+        s.startBackground = s.backgroundImage.isEmpty() ? defaults.startBackground : QStringLiteral("custom");
+        if (s.backgroundImage.isEmpty()) s.accentFromImage = false;  // the old image is gone
+    }
+    if (!isValidStartBackground(s.startBackground)) s.startBackground = defaults.startBackground;
+    if (s.startBackground == QLatin1String("custom") && s.backgroundImage.isEmpty()) {
+        s.startBackground = QStringLiteral("none");
+    }
+    s.backgroundDim = qBound(0, s.backgroundDim, 80);
+    if (s.startBackground == QLatin1String("none") || (s.startBackground == QLatin1String("custom") && s.backgroundImage.isEmpty())) {
+        s.accentFromImage = false;
+    }
     if (!translate::isSupportedLanguage(s.translateTarget)) s.translateTarget = defaults.translateTarget;
     if (!url::isValidSearchTemplate(s.searchEngine)) {
         s.searchEngine = defaults.searchEngine;
@@ -93,6 +120,8 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("accentColor", s.accentColor);
     store.setValue("backgroundImage", s.backgroundImage);
     store.setValue("accentFromImage", s.accentFromImage);
+    store.setValue("startBackground", s.startBackground);
+    store.setValue("backgroundDim", s.backgroundDim);
     store.setValue("webglEnabled", s.webglEnabled);
     store.sync();
     return store.status() == QSettings::NoError;

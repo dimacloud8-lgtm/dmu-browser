@@ -24,6 +24,32 @@ void initialize();
 bool effectiveDark(const QString &mode);
 QPalette buildPalette(bool dark, const QColor &accent);
 
+// Built-in start-page backgrounds (resources ":/backgrounds/<id>.jpg").
+struct Background {
+    QString id;
+    QString name;
+    bool light;  // light artwork: the start page uses dark text and a white veil
+};
+const QList<Background> &backgrounds();
+
+// Ready-made combinations of mode + accent + background.
+struct ThemePreset {
+    QString name;
+    QString mode;        // light | dark
+    QColor accent;
+    QString background;  // built-in id
+};
+const QList<ThemePreset> &themePresets();
+
+QString backgroundResourcePath(const QString &id, bool thumbnail);
+bool isLightBackground(const QString &id);
+
+// The image chosen in `settings` (built-in or custom); null when none.
+QImage startBackgroundImage(const Settings &settings);
+
+// "data:image/jpeg;base64,…" for the chosen start-page background (empty when none/unusable).
+QString startBackgroundDataUrl(const Settings &settings);
+
 // Dominant, reasonably saturated colour of an image (fallback: average colour).
 QColor accentFromImage(const QImage &image);
 

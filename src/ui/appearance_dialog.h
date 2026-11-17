@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/settings.h"
+#include "ui/theme.h"
 
 #include <QDialog>
 #include <functional>
@@ -9,10 +10,12 @@ class QButtonGroup;
 class QCheckBox;
 class QLabel;
 class QRadioButton;
+class QSlider;
+class QToolButton;
 
 namespace dmu {
 
-// Theme mode, accent colour and background image. Changes are previewed live
+// Theme mode, accent colour and start-page background (built-in or own image). Changes are previewed live
 // through `preview`; cancelling restores the original settings.
 class AppearanceDialog final : public QDialog
 {
@@ -27,9 +30,12 @@ public:
 
 private:
     void setAccent(const QColor &color);
+    void applyPreset(const theme::ThemePreset &preset);
+    void selectBackground(const QString &id);
     void chooseImage();
     void removeImage();
-    void refreshPreview();
+    void refreshBackgrounds();
+    void syncControls();
     void emitPreview();
 
     Settings settings_;
@@ -41,7 +47,11 @@ private:
     QRadioButton *dark_{};
     QButtonGroup *swatches_{};
     QCheckBox *fromImage_{};
-    QLabel *imageLabel_{};
+    QButtonGroup *backgrounds_{};
+    QToolButton *customTile_{};
+    QPushButton *removeButton_{};
+    QSlider *dim_{};
+    QLabel *dimLabel_{};
 };
 
 } // namespace dmu
