@@ -43,7 +43,7 @@ class DownloadRequest(
 
 class LinkMenu(val url: String?, val imageUrl: String?, val mode: TabMode)
 
-enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions }
+enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions, About }
 
 /** Result of the navigation policy check, shared by address-bar loads and WebView callbacks. */
 sealed interface Nav {

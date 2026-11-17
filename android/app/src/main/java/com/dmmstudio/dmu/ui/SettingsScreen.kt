@@ -197,7 +197,8 @@ fun SettingsScreen(vm: BrowserViewModel, s: Settings) {
             TextButton(onClick = { requestDefaultBrowser(context as Activity) }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Зробити браузером за замовчуванням") }
             if (vm.policyRepo().isManaged) Text("Застосовано політику організації.", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
             HorizontalDivider(Modifier.padding(top = 12.dp))
-            Text("DMU Browser ${BuildConfig.VERSION_NAME} · DMM_Studio Pro · Android System WebView (Chromium)", Modifier.padding(16.dp), fontSize = 12.sp)
+            Text("DMU Browser ${BuildConfig.VERSION_NAME} · Мартинів Д. · DMM_Studio Pro · Львів 2026", Modifier.padding(16.dp), fontSize = 12.sp)
+            TextButton(onClick = { vm.overlay = Overlay.About }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Про програму") }
         }
     }
 }

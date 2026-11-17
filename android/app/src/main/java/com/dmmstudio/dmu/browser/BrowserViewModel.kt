@@ -328,17 +328,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (wv == null) ensureWebView(tab) else if (tab.loading) wv.stopLoading() else wv.reload()
     }
 
+    /** Reads the real history state from the WebView; cached flags alone go stale on SPA/pushState and cached navigations. */
+    fun syncNav(tab: TabState, view: WebView? = tab.webView) {
+        val wv = view ?: return
+        tab.canGoBack = wv.canGoBack()
+        tab.canGoForward = wv.canGoForward()
+    }
+
     fun goBack(tab: TabState): Boolean {
-        val wv = tab.webView ?: return false
+        val wv = ensureWebView(tab) ?: return false
         if (!wv.canGoBack()) return false
         tab.readerActive = false
         wv.goBack()
+        wv.post { syncNav(tab, wv) }
         return true
     }
 
-    fun goForward(tab: TabState) {
+    fun goForward(tab: TabState): Boolean {
+        val wv = ensureWebView(tab) ?: return false
+        if (!wv.canGoForward()) return false
         tab.readerActive = false
-        tab.webView?.takeIf { it.canGoForward() }?.goForward()
+        wv.goForward()
+        wv.post { syncNav(tab, wv) }
+        return true
     }
 
     fun openUrl(url: String) {
@@ -438,6 +450,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onProgress(tab: TabState, progress: Int) {
         tab.progress = progress
+        syncNav(tab)
         tab.blockedRequests = tab.blockedCounter.get()
     }
 
@@ -451,8 +464,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onUrlChanged(tab: TabState, view: WebView, url: String) {
         if (ParsedUrl.parse(url)?.isHttp == true) tab.url = url
-        tab.canGoBack = view.canGoBack()
-        tab.canGoForward = view.canGoForward()
+        syncNav(tab, view)
+        // The history entry is committed after this callback fires; re-read once it has settled.
+        view.post { syncNav(tab, view) }
     }
 
     fun onPageFinished(tab: TabState, view: WebView, url: String) {

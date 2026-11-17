@@ -26,6 +26,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -122,6 +123,7 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             Overlay.Bookmarks -> LibraryScreen(vm, bookmarks = true)
             Overlay.Settings -> SettingsScreen(vm, settings)
             Overlay.Permissions -> PermissionsScreen(vm)
+            Overlay.About -> AboutScreen(vm)
             else -> BrowserChrome(vm, settings)
         }
     }
@@ -247,8 +249,8 @@ private fun AddressBar(vm: BrowserViewModel, tab: TabState, modifier: Modifier) 
 private fun BottomBar(vm: BrowserViewModel, tab: TabState) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-        BarButton("‹", tab.canGoBack) { vm.goBack(tab) }
-        BarButton("›", tab.canGoForward) { vm.goForward(tab) }
+        BarButton("‹", !tab.isStartPage, dim = !tab.canGoBack) { vm.goBack(tab) }
+        BarButton("›", !tab.isStartPage, dim = !tab.canGoForward) { vm.goForward(tab) }
         BarButton(if (tab.loading) "✕" else "⟳", !tab.isStartPage) { vm.reload(tab) }
         BarButton(vm.tabs.count { it.mode == tab.mode }.toString(), true) { vm.overlay = Overlay.Tabs }
         Box {
@@ -259,8 +261,10 @@ private fun BottomBar(vm: BrowserViewModel, tab: TabState) {
 }
 
 @Composable
-private fun BarButton(label: String, enabled: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) { Text(label, fontSize = 22.sp) }
+private fun BarButton(label: String, enabled: Boolean, dim: Boolean = false, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled) {
+        Text(label, fontSize = 22.sp, color = LocalContentColor.current.copy(alpha = if (dim) 0.4f else 1f))
+    }
 }
 
 @Composable
@@ -287,6 +291,7 @@ private fun ChromeMenu(vm: BrowserViewModel, tab: TabState, expanded: Boolean, d
         add(item("Поділитися", hasPage && tab.mode != TabMode.Tor) { vm.share(tab) })
         add(item("Дозволи сайтів") { vm.overlay = Overlay.Permissions })
         add(item("Налаштування") { vm.overlay = Overlay.Settings })
+        add(item("Про програму") { vm.overlay = Overlay.About })
     }
     DropdownMenu(expanded = expanded, onDismissRequest = dismiss) {
         entries.forEach { (text, enabled, action) ->
@@ -357,13 +362,33 @@ private fun StartPage(vm: BrowserViewModel, tab: TabState) {
             tab.mode == TabMode.Private -> "Приватна вкладка: історія, cookie й кеш не зберігаються."
             else -> "Приватність за замовчуванням: HTTPS-only, блокування трекерів."
         }
+        var query by remember(tab.id) { mutableStateOf("") }
+        val focusManager = LocalFocusManager.current
         Row(
             Modifier.fillMaxWidth().padding(top = 20.dp).clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Пошук або адреса", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
-            if (vm.voiceSearchAvailable(tab)) Text("🎤", fontSize = 22.sp, modifier = Modifier.clickable { vm.startVoiceSearch() })
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
+                keyboardActions = KeyboardActions(onGo = {
+                    if (query.isNotBlank()) vm.navigate(tab, query)
+                    focusManager.clearFocus()
+                }),
+                modifier = Modifier.weight(1f),
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) Text("Пошук або адреса", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                        inner()
+                    }
+                },
+            )
+            if (vm.voiceSearchAvailable(tab)) Text("🎤", fontSize = 22.sp, modifier = Modifier.padding(start = 10.dp).clickable { vm.startVoiceSearch() })
         }
         Text(note, Modifier.padding(vertical = 16.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
         if (tab.mode == TabMode.Normal) {

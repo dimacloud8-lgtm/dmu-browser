@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dmmstudio.dmu.BuildConfig
 import com.dmmstudio.dmu.browser.BrowserViewModel
 import com.dmmstudio.dmu.browser.Overlay
 import com.dmmstudio.dmu.browser.SitePermission
@@ -187,4 +188,31 @@ fun ColorDot(color: androidx.compose.ui.graphics.Color, selected: Boolean, onCli
         Modifier.size(32.dp).clip(CircleShape).background(color).clickable(onClick = onClick)
             .then(if (selected) Modifier.padding(2.dp).background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f), CircleShape) else Modifier),
     )
+}
+
+@Composable
+fun AboutScreen(vm: BrowserViewModel) {
+    val rows = listOf(
+        "Версія" to BuildConfig.VERSION_NAME,
+        "Автор" to "Мартинів Д.",
+        "Студія" to "DMM_Studio Pro",
+        "Місце" to "Україна, Львів",
+        "Рік" to "2026",
+        "Рушій" to "Android System WebView (Chromium)",
+    )
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Про програму", onBack = { vm.overlay = Overlay.None }) {}
+        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("DMU Browser", fontSize = 30.sp, color = MaterialTheme.colorScheme.primary)
+            Text("Приватний браузер для Android", Modifier.padding(top = 4.dp, bottom = 20.dp), fontSize = 14.sp)
+            rows.forEach { (label, value) ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(label, Modifier.weight(0.35f), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    Text(value, Modifier.weight(0.65f), fontSize = 14.sp)
+                }
+                HorizontalDivider()
+            }
+            Text("© 2026 Мартинів Д., DMM_Studio Pro, Львів", Modifier.padding(top = 20.dp), fontSize = 12.sp)
+        }
+    }
 }
