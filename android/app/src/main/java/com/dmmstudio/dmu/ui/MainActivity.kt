@@ -31,12 +31,17 @@ class MainActivity : ComponentActivity() {
         vm.onVoiceResult(it.resultCode, it.data)
     }
 
+    private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        vm.onAuthResult(it.resultCode)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         vm.attachActivity(this)
         vm.launchFileChooser = { fileLauncher.launch(it) }
         vm.launchVoice = { voiceLauncher.launch(it) }
+        vm.launchAuth = { authLauncher.launch(it) }
         vm.requestRuntimePermissions = { permissions, callback ->
             runtimeCallback = callback
             permissionLauncher.launch(permissions)

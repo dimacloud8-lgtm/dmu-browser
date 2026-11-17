@@ -4,13 +4,19 @@ import android.app.Activity
 import android.app.Application
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.os.Environment
 import android.os.Message
 import android.os.SystemClock
@@ -35,6 +41,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dmmstudio.dmu.DmuApplication
@@ -48,12 +56,18 @@ import com.dmmstudio.dmu.core.Pages
 import com.dmmstudio.dmu.core.ParsedUrl
 import com.dmmstudio.dmu.core.PermissionRules
 import com.dmmstudio.dmu.core.Policy
+import com.dmmstudio.dmu.core.ProfileNames
 import com.dmmstudio.dmu.core.Reader
 import com.dmmstudio.dmu.core.Settings
 import com.dmmstudio.dmu.core.Translate
 import com.dmmstudio.dmu.core.UrlUtils
 import com.dmmstudio.dmu.core.isNavigationAllowed
+import com.dmmstudio.dmu.data.Credential
+import com.dmmstudio.dmu.data.PasswordVault
 import com.dmmstudio.dmu.data.SessionCodec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.InetSocketAddress
@@ -100,6 +114,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var findVisible by mutableStateOf(false)
     var findOrdinal by mutableIntStateOf(0)
     var findCount by mutableIntStateOf(0)
+    var shot by mutableStateOf<ShotResult?>(null)
+    var zoomDialog by mutableStateOf(false)
+    var clearDataDialog by mutableStateOf(false)
+    var backgroundVersion by mutableIntStateOf(0)
+    var siteCookies by mutableStateOf<List<String>>(emptyList())
+    var siteOrigins by mutableStateOf<List<SiteOrigin>>(emptyList())
+    var vaultItems by mutableStateOf<List<Credential>>(emptyList())
+    var savePrompt by mutableStateOf<SavePrompt?>(null)
+    var fillChoices by mutableStateOf<List<Credential>?>(null)
 
     val selected: TabState? get() = tabs.firstOrNull { it.id == selectedId }
 
@@ -118,6 +141,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     /** Set by MainActivity. */
     var launchFileChooser: ((Intent) -> Unit)? = null
     var launchVoice: ((Intent) -> Unit)? = null
+    var launchAuth: ((Intent) -> Unit)? = null
     var requestRuntimePermissions: ((Array<String>, (Boolean) -> Unit) -> Unit)? = null
 
     init {
@@ -147,6 +171,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val current = selected?.webView
         if (foreground) current?.onResume() else {
             current?.onPause()
+            lockVault()
             CookieManager.getInstance().flush()
             saveSession()
         }
@@ -170,7 +195,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun newTab(mode: TabMode, url: String = "", select: Boolean = true): TabState? {
+    fun newTab(mode: TabMode, url: String = "", select: Boolean = true, profile: String = ""): TabState? {
         if (mode == TabMode.Private && (!policy.allowPrivateTabs || !WebConfig.isMultiProfileSupported())) {
             toast(if (!policy.allowPrivateTabs) "Приватні вкладки заборонено політикою" else "Приватні вкладки потребують новішого WebView")
             return null
@@ -180,7 +205,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             toast("Спершу завершіть Tor-сесію")
             return null
         }
-        val tab = TabState(nextTabId++, mode, url)
+        val tab = TabState(nextTabId++, mode, url, "", profile)
         tabs += tab
         if (select) selectTab(tab)
         return tab
@@ -227,7 +252,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val wrapper = MutableContextWrapper(activity ?: app)
         contextWrappers += wrapper
         val wv = try {
-            WebConfig.create(wrapper, tab.mode, settings)
+            WebConfig.create(wrapper, tab.mode, settings, tab.profile)
         } catch (e: Exception) {
             contextWrappers -= wrapper
             toast(e.message ?: "Не вдалося створити вкладку")
@@ -239,6 +264,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         wv.setFindListener { ordinal, count, _ -> if (tab.id == selectedId) { findOrdinal = ordinal; findCount = count } }
         wv.setOnLongClickListener { onLongPress(tab, wv) }
         if (tab.desktopSite) WebConfig.setDesktopSite(wv, true)
+        if (tab.zoom > 0) wv.settings.textZoom = tab.zoom
+        installLoginBridge(tab, wv)
         tab.webView = wv
         tab.sleeping = false
         tab.crashed = false
@@ -292,7 +319,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveSession() {
-        val normal = tabs.filter { it.mode == TabMode.Normal && it.url.isNotEmpty() }
+        val normal = tabs.filter { it.isRecorded && it.url.isNotEmpty() }
         val index = normal.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
         val json = SessionCodec.encode(normal.map { it.url }, normal.map { it.title }, index)
         com.dmmstudio.dmu.core.AtomicFile.write(container.sessionFile, if (settings.restoreSession) json else "{}")
@@ -457,7 +484,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun onTitle(tab: TabState, title: String) {
         if (title.isBlank() || title.startsWith("data:") || title == "about:blank") return
         tab.title = title
-        if (tab.mode == TabMode.Normal && policy.allowHistory && ParsedUrl.parse(tab.url)?.isHttp == true) {
+        if (tab.isRecorded && policy.allowHistory && ParsedUrl.parse(tab.url)?.isHttp == true) {
             container.history.updateTitle(tab.url, title)
         }
     }
@@ -477,9 +504,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab.canGoForward = view.canGoForward()
         val current = view.url ?: url
         if (ParsedUrl.parse(current)?.isHttp != true) return
+        if (settings.forceZoom && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            view.evaluateJavascript(WebConfig.FORCE_ZOOM_SCRIPT, null)
+        }
         tab.url = current
         tab.upgradedHost = null
-        if (tab.mode == TabMode.Normal && policy.allowHistory) container.history.upsert(current, tab.title)
+        if (tab.isRecorded && policy.allowHistory) container.history.upsert(current, tab.title)
         if (tab.mode != TabMode.Tor && settings.translateOffer && !tab.translated) {
             view.evaluateJavascript("document.documentElement.lang||''") { raw ->
                 val lang = Json.parseOrNull(raw ?: "null") as? String ?: ""
@@ -622,7 +652,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val remembered = perms.map { container.permissions.get(origin, it.key) }
         if (remembered.any { it == false }) return done(false)
         if (remembered.all { it == true }) return done(true)
-        val canRemember = tab.mode == TabMode.Normal
+        val canRemember = tab.isRecorded
         val prompt = PermissionPrompt(origin, perms, canRemember) { allow, remember ->
             if (remember && canRemember) perms.forEach { container.permissions.set(origin, it.key, allow) }
             nextPrompt()
@@ -660,7 +690,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun startDownload(tab: TabState?, request: DownloadRequest) {
         downloadRequest = null
         try {
-            val cookies = tab?.webView?.let { WebConfig.cookiesFor(it, request.mode, request.url) }
+            val cookies = tab?.webView?.let { WebConfig.cookiesFor(it, request.mode, request.url, tab.profile) }
             val dm = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val r = DownloadManager.Request(Uri.parse(request.url))
                 .setMimeType(request.mimeType)
@@ -912,9 +942,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // ---------- data clearing ----------
 
     fun clearSiteData() {
-        CookieManager.getInstance().removeAllCookies(null)
-        CookieManager.getInstance().flush()
-        WebStorage.getInstance().deleteAllData()
+        WebConfig.clearAllSiteData(settings.profiles, cookies = true, storage = true)
         tabs.forEach { it.webView?.clearCache(true) }
         toast("Cookie, кеш і дані сайтів очищено")
     }
@@ -932,6 +960,356 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             container.history.clear()
             container.history.flush()
         }
+    }
+
+
+    // ---------- appearance: custom start-page image ----------
+
+    private val backgroundFile: File get() = File(app.filesDir, "profile/theme_bg.jpg")
+
+    fun backgroundImagePath(): String? = backgroundFile.takeIf { it.isFile }?.path
+
+    fun importBackground(uri: Uri) {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    val resolver = app.contentResolver
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    var sample = 1
+                    while (bounds.outWidth / sample > 2_048 || bounds.outHeight / sample > 2_048) sample *= 2
+                    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    if (bitmap == null) false
+                    else {
+                        backgroundFile.parentFile?.mkdirs()
+                        val tmp = File(backgroundFile.path + ".tmp")
+                        tmp.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+                        bitmap.recycle()
+                        tmp.renameTo(backgroundFile)
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (saved) {
+                backgroundVersion++
+                updateSettings { it.copy(startBackground = "custom") }
+            } else toast("Не вдалося використати це зображення")
+        }
+    }
+
+    fun applyTheme(mode: String, accent: String, background: String) {
+        updateSettings { it.copy(themeMode = mode, accentColor = accent, startBackground = background) }
+    }
+
+    // ---------- screenshot / save page ----------
+
+    fun takeScreenshot() {
+        val tab = selected ?: return
+        val wv = tab.webView ?: return toast("Немає сторінки для знімка")
+        if (tab.isIsolated) return toast("Знімки в приватних і Tor-вкладках заборонені")
+        val a = activity ?: return
+        PageTools.capture(a, wv) { bitmap ->
+            if (bitmap == null) toast("Не вдалося зробити знімок")
+            else viewModelScope.launch {
+                val name = "DMU-" + PageTools.stamp() + ".png"
+                val (ok, uri) = withContext(Dispatchers.IO) { PageTools.saveImage(app, bitmap, name) }
+                if (ok) shot = ShotResult(uri, name) else toast("Не вдалося зберегти знімок")
+            }
+        }
+    }
+
+    fun shareShot(result: ShotResult) {
+        val uri = result.uri ?: return
+        val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        launchExternal(Intent.createChooser(send, "Поділитися знімком").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun savePage() {
+        val tab = selected ?: return
+        val wv = tab.webView ?: return toast("Немає сторінки для збереження")
+        if (!policy.allowDownloads) return toast("Збереження заборонено політикою")
+        val title = tab.title
+        val url = tab.url
+        val tmp = File(app.cacheDir, "page_" + System.currentTimeMillis() + ".mht")
+        wv.saveWebArchive(tmp.path, false) { path ->
+            if (path == null) toast("Не вдалося зберегти сторінку")
+            else viewModelScope.launch {
+                val name = PageTools.archiveName(title, url)
+                val ok = withContext(Dispatchers.IO) { PageTools.saveArchive(app, File(path), name).also { File(path).delete() } }
+                toast(if (ok) "Збережено в «Завантаження»: $name" else "Не вдалося зберегти сторінку")
+            }
+        }
+    }
+
+    // ---------- zoom ----------
+
+    fun setTabZoom(tab: TabState, percent: Int) {
+        tab.zoom = percent.coerceIn(50, 300)
+        tab.webView?.settings?.textZoom = tab.zoom
+    }
+
+    fun resetTabZoom(tab: TabState) {
+        tab.zoom = 0
+        tab.webView?.settings?.textZoom = settings.textZoom
+    }
+
+    // ---------- cookies and site data ----------
+
+    @Suppress("DEPRECATION")
+    fun refreshSiteData() {
+        val tab = selected ?: return
+        val cookies = WebConfig.cookieManager(tab.mode, tab.profile)
+        siteCookies = if (ParsedUrl.parse(tab.url)?.isHttp == true) {
+            cookies.getCookie(tab.url)?.split(";")?.map { it.trim().substringBefore('=') }?.filter { it.isNotEmpty() }.orEmpty()
+        } else emptyList()
+        WebConfig.webStorage(tab.mode, tab.profile).getOrigins { map ->
+            siteOrigins = map.values.mapNotNull { it as? WebStorage.Origin }
+                .map { SiteOrigin(it.origin.orEmpty(), it.usage) }
+                .filter { it.origin.isNotEmpty() }
+                .sortedByDescending { it.usage }
+        }
+    }
+
+    fun deleteSiteCookie(name: String) {
+        val tab = selected ?: return
+        val host = ParsedUrl.parse(tab.url)?.host ?: return
+        val cookies = WebConfig.cookieManager(tab.mode, tab.profile)
+        val expired = "; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+        cookies.setCookie(tab.url, "$name=$expired")
+        val labels = host.split('.')
+        for (i in 0 until labels.size - 1) cookies.setCookie(tab.url, "$name=; Domain=." + labels.drop(i).joinToString(".") + expired)
+        cookies.flush()
+        refreshSiteData()
+    }
+
+    fun deleteSiteCookies() {
+        siteCookies.toList().forEach { deleteSiteCookie(it) }
+        toast("Cookie цього сайту видалено")
+    }
+
+    fun deleteSiteOrigin(origin: String) {
+        val tab = selected ?: return
+        WebConfig.webStorage(tab.mode, tab.profile).deleteOrigin(origin)
+        refreshSiteData()
+    }
+
+    fun clearBrowsingData(history: Boolean, historySinceMs: Long, cookies: Boolean, cache: Boolean, siteData: Boolean, permissions: Boolean) {
+        if (history) {
+            if (historySinceMs <= 0L) container.history.clear()
+            else {
+                val now = System.currentTimeMillis()
+                container.history.mutate { it.removeBetween(now - historySinceMs, now) }
+            }
+        }
+        if (cookies || siteData) WebConfig.clearAllSiteData(settings.profiles, cookies, siteData)
+        if (cache) tabs.forEach { it.webView?.clearCache(true) }
+        if (permissions) container.permissions.clear()
+        clearDataDialog = false
+        refreshSiteData()
+        toast("Дані перегляду очищено")
+    }
+
+    // ---------- profiles ----------
+
+    fun createProfile(raw: String): Boolean {
+        val name = raw.trim()
+        return when {
+            !WebConfig.isMultiProfileSupported() -> { toast("Профілі потребують новішого WebView"); false }
+            !ProfileNames.isValid(name) -> { toast("Лише A–Z, a–z, 0–9, _ та -, до 32 символів"); false }
+            name in settings.profiles -> { toast("Такий профіль уже існує"); false }
+            settings.profiles.size >= ProfileNames.MAX -> { toast("Максимум профілів: ${ProfileNames.MAX}"); false }
+            else -> { updateSettings { it.copy(profiles = it.profiles + name) }; true }
+        }
+    }
+
+    fun openProfileTab(profile: String) {
+        if (profile.isNotEmpty() && !WebConfig.isMultiProfileSupported()) return toast("Профілі потребують новішого WebView")
+        if (newTab(TabMode.Normal, profile = profile) != null) overlay = Overlay.None
+    }
+
+    fun deleteProfile(profile: String) {
+        tabs.filter { it.profile == profile }.toList().forEach { closeTab(it) }
+        WebConfig.deleteUserProfile(profile)
+        updateSettings { it.copy(profiles = it.profiles - profile) }
+        toast("Профіль «$profile» видалено")
+    }
+
+    // ---------- password vault ----------
+
+    private var unlockedUntil = 0L
+    private var authContinuation: (() -> Unit)? = null
+    private var lastSubmit = ""
+    private var lastSubmitMs = 0L
+
+    var vaultUnlocked by mutableStateOf(false)
+        private set
+
+    /** Runs [then] only after the user confirmed the device credential (valid for two minutes). */
+    fun requireUnlock(then: () -> Unit) {
+        if (SystemClock.elapsedRealtime() < unlockedUntil) return then()
+        val keyguard = app.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        if (!keyguard.isDeviceSecure) return toast("Налаштуйте блокування екрана (PIN, графічний ключ чи біометрія), щоб користуватися паролями")
+        @Suppress("DEPRECATION")
+        val intent = keyguard.createConfirmDeviceCredentialIntent("Паролі DMU", "Підтвердіть, що це ви")
+            ?: return toast("Автентифікація недоступна")
+        authContinuation = then
+        launchAuth?.invoke(intent) ?: toast("Автентифікація недоступна")
+    }
+
+    fun onAuthResult(resultCode: Int) {
+        val next = authContinuation
+        authContinuation = null
+        if (resultCode == Activity.RESULT_OK) {
+            unlockedUntil = SystemClock.elapsedRealtime() + 120_000
+            vaultUnlocked = true
+            next?.invoke()
+        } else toast("Підтвердження скасовано")
+    }
+
+    fun lockVault() {
+        unlockedUntil = 0L
+        vaultUnlocked = false
+        vaultItems = emptyList()
+        fillChoices = null
+        container.vault.forget()
+    }
+
+    fun openPasswords() = requireUnlock {
+        refreshVault()
+        overlay = Overlay.Passwords
+    }
+
+    fun refreshVault() {
+        vaultItems = container.vault.all().sortedWith(compareBy({ it.host }, { it.username }))
+    }
+
+    fun addCredential(host: String, username: String, password: String): Boolean {
+        val h = UrlUtils.normalizeHost(host.trim().removePrefix("https://").removePrefix("http://").substringBefore('/'))
+        if (h.isEmpty() || password.isEmpty()) { toast("Потрібні сайт і пароль"); return false }
+        container.vault.save(h, username.trim(), password)
+        refreshVault()
+        return true
+    }
+
+    fun deleteCredential(id: Long) {
+        container.vault.remove(id)
+        refreshVault()
+    }
+
+    fun clearVault() {
+        container.vault.clear()
+        refreshVault()
+    }
+
+    fun generatePassword(): String = PasswordVault.generate()
+
+    fun copySecret(text: String) {
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText("dmu", text)
+        if (Build.VERSION.SDK_INT >= 33) {
+            clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        }
+        clipboard.setPrimaryClip(clip)
+        toast("Скопійовано. Буфер очиститься через 30 с")
+        viewModelScope.launch {
+            delay(30_000)
+            val current = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            if (current == null || current == text) {
+                if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        }
+    }
+
+    /** Only normal, recorded tabs report logins; the page can merely cause a prompt, never a silent save. */
+    private fun installLoginBridge(tab: TabState, wv: WebView) {
+        if (!tab.isRecorded || !policy.allowPasswordSaving || !settings.offerSavePasswords) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        try {
+            WebViewCompat.addWebMessageListener(wv, WebConfig.VAULT_BRIDGE_NAME, setOf("*")) { _, message, sourceOrigin, isMainFrame, _ ->
+                if (isMainFrame) onLoginSubmitted(sourceOrigin.toString(), message.data)
+            }
+            WebViewCompat.addDocumentStartJavaScript(wv, WebConfig.LOGIN_CAPTURE_SCRIPT, setOf("*"))
+        } catch (_: Exception) {
+            // feature unavailable at runtime: passwords can still be added manually
+        }
+    }
+
+    private fun onLoginSubmitted(origin: String, data: String?) {
+        if (data == null || data.length > 2_048 || savePrompt != null) return
+        if (!origin.startsWith("https://")) return
+        val o = Json.parseOrNull(data).asObject() ?: return
+        val user = o["u"].asString().take(256)
+        val pass = o["p"].asString().take(512)
+        val host = UrlUtils.normalizeHost(ParsedUrl.parse(origin)?.host ?: return)
+        if (pass.isEmpty() || host.isEmpty()) return
+        val key = "$host|$user|$pass"
+        val now = SystemClock.elapsedRealtime()
+        if (key == lastSubmit && now - lastSubmitMs < 5_000) return
+        lastSubmit = key
+        lastSubmitMs = now
+        val vault = container.vault
+        val known = vault.contains(host, user, pass)
+        val update = !known && vault.all().any { it.host == host && it.username == user }
+        if (!vaultUnlocked) vault.forget()
+        if (!known) savePrompt = SavePrompt(host, user, pass, update)
+    }
+
+    fun confirmSavePassword() {
+        val prompt = savePrompt ?: return
+        container.vault.save(prompt.host, prompt.username, prompt.password)
+        if (!vaultUnlocked) container.vault.forget()
+        savePrompt = null
+        toast("Пароль збережено")
+    }
+
+    fun dismissSavePassword() { savePrompt = null }
+
+    fun fillPassword() {
+        val tab = selected ?: return
+        val host = UrlUtils.normalizeHost(ParsedUrl.parse(tab.url)?.host ?: return toast("Відкрийте сторінку входу"))
+        requireUnlock {
+            val items = container.vault.forHost(host)
+            when {
+                items.isEmpty() -> toast("Для $host немає збережених паролів")
+                items.size == 1 -> fillWith(tab, items[0])
+                else -> fillChoices = items
+            }
+        }
+    }
+
+    fun fillWith(tab: TabState, credential: Credential) {
+        val user = Json.stringify(credential.username)
+        val pass = Json.stringify(credential.password)
+        val script = """
+            (function (u, p) {
+              var pw = document.querySelector('input[type=password]');
+              if (!pw) return 'nofield';
+              function setv(el, v) {
+                var d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+                d.set.call(el, v);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              var inputs = (pw.form || document).querySelectorAll('input'), user = null;
+              for (var i = 0; i < inputs.length; i++) {
+                if (inputs[i] === pw) break;
+                var t = (inputs[i].type || 'text').toLowerCase();
+                if (t === 'text' || t === 'email' || t === 'tel') user = inputs[i];
+              }
+              if (user && u) setv(user, u);
+              setv(pw, p);
+              return 'ok';
+            })($user, $pass)
+        """.trimIndent()
+        tab.webView?.evaluateJavascript(script) { result ->
+            if (result?.contains("nofield") == true) toast("На сторінці немає поля пароля")
+        }
+        fillChoices = null
+        container.vault.forget()
     }
 
     override fun onCleared() {

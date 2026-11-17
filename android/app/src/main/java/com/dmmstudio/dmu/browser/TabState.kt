@@ -11,7 +11,11 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Normal tabs share the persistent profile; Private/Tor tabs use isolated, wiped profiles. */
 enum class TabMode { Normal, Private, Tor }
 
-class TabState(val id: Long, val mode: TabMode, initialUrl: String = "", initialTitle: String = "") {
+class TabState(
+    val id: Long, val mode: TabMode, initialUrl: String = "", initialTitle: String = "",
+    /** Extra isolated profile for Normal tabs ("" = main profile). */
+    val profile: String = "",
+) {
     var url by mutableStateOf(initialUrl)
     var title by mutableStateOf(initialTitle)
     var progress by mutableIntStateOf(100)
@@ -23,6 +27,9 @@ class TabState(val id: Long, val mode: TabMode, initialUrl: String = "", initial
     var crashed by mutableStateOf(false)
     var sleeping by mutableStateOf(false)
     var blockedRequests by mutableIntStateOf(0)
+
+    /** Per-tab text zoom in percent; 0 = use the global setting. */
+    var zoom by mutableIntStateOf(0)
 
     /** Written from WebView's IO threads; copied into [blockedRequests] on the main thread. */
     val blockedCounter = AtomicInteger()
@@ -49,4 +56,7 @@ class TabState(val id: Long, val mode: TabMode, initialUrl: String = "", initial
 
     val isStartPage: Boolean get() = url.isEmpty() && webView == null && savedState == null
     val isIsolated: Boolean get() = mode != TabMode.Normal
+
+    /** History, bookmarks and session are kept only for the main profile's normal tabs. */
+    val isRecorded: Boolean get() = mode == TabMode.Normal && profile.isEmpty()
 }

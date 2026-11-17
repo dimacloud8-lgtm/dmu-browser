@@ -20,6 +20,49 @@ import kotlin.coroutines.resume
 object WebConfig {
     private const val PRIVATE_PROFILE = "dmu_private"
     private const val TOR_PROFILE = "dmu_tor"
+    private const val USER_PROFILE_PREFIX = "dmu_p_"
+
+    /** Removes the page's zoom restrictions (user-scalable=no, maximum-scale) so pinch zoom always works. */
+    const val FORCE_ZOOM_SCRIPT = """
+        (function () {
+          function fix() {
+            var m = document.querySelector('meta[name=viewport]');
+            if (!m) return;
+            var c = (m.getAttribute('content') || '').replace(/(^|,)\s*(user-scalable|maximum-scale|minimum-scale)\s*=\s*[^,;]*/gi, '').replace(/^\s*,\s*/, '');
+            var next = (c ? c + ', ' : '') + 'user-scalable=yes, maximum-scale=10';
+            if (m.getAttribute('content') !== next) m.setAttribute('content', next);
+          }
+          try { new MutationObserver(fix).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] }); } catch (e) {}
+          document.addEventListener('DOMContentLoaded', fix);
+          fix();
+        })();
+    """
+
+    /** Reports a submitted login form to the app, which then asks the user before saving anything. */
+    const val LOGIN_CAPTURE_SCRIPT = """
+        (function () {
+          if (!window.dmuVault) return;
+          function send(f) {
+            try {
+              var p = f.querySelector('input[type=password]');
+              if (!p || !p.value) return;
+              var all = f.querySelectorAll('input'), u = '';
+              for (var i = 0; i < all.length; i++) {
+                if (all[i] === p) break;
+                var t = (all[i].type || 'text').toLowerCase();
+                if ((t === 'text' || t === 'email' || t === 'tel') && all[i].value) u = all[i].value;
+              }
+              window.dmuVault.postMessage(JSON.stringify({ u: u, p: p.value }));
+            } catch (e) {}
+          }
+          document.addEventListener('submit', function (e) { send(e.target); }, true);
+          document.addEventListener('click', function (e) {
+            var b = e.target && e.target.closest ? e.target.closest('button,input[type=submit]') : null;
+            if (b && b.form) send(b.form);
+          }, true);
+        })();
+    """
+    const val VAULT_BRIDGE_NAME = "dmuVault"
 
     // Runs before any page script: GPC for sites, and no direct-UDP WebRTC in Tor tabs.
     private const val GPC_SCRIPT = """
@@ -37,8 +80,8 @@ object WebConfig {
 
     fun isProxyOverrideSupported(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
 
-    private fun profileName(mode: TabMode): String? = when (mode) {
-        TabMode.Normal -> null
+    private fun profileName(mode: TabMode, profile: String = ""): String? = when (mode) {
+        TabMode.Normal -> if (profile.isEmpty()) null else USER_PROFILE_PREFIX + profile
         TabMode.Private -> PRIVATE_PROFILE
         TabMode.Tor -> TOR_PROFILE
     }
@@ -54,9 +97,9 @@ object WebConfig {
 
     /** The context wrapper lets the ViewModel swap the Activity in/out without leaking it. */
     @SuppressLint("SetJavaScriptEnabled")
-    fun create(context: MutableContextWrapper, mode: TabMode, settings: Settings): WebView {
+    fun create(context: MutableContextWrapper, mode: TabMode, settings: Settings, profile: String = ""): WebView {
         val webView = WebView(context)
-        profileName(mode)?.let { name ->
+        profileName(mode, profile)?.let { name ->
             if (isMultiProfileSupported()) WebViewCompat.setProfile(webView, name)
             else {
                 webView.destroy()
@@ -72,10 +115,12 @@ object WebConfig {
         applySettings(webView, mode, settings)
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            val script = if (mode == TabMode.Tor) GPC_SCRIPT + NO_WEBRTC_SCRIPT else GPC_SCRIPT
-            if (settings.sendGpc || mode == TabMode.Tor) {
-                WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
+            val script = buildString {
+                if (settings.sendGpc || mode == TabMode.Tor) append(GPC_SCRIPT)
+                if (mode == TabMode.Tor) append(NO_WEBRTC_SCRIPT)
+                if (settings.forceZoom) append(FORCE_ZOOM_SCRIPT)
             }
+            if (script.isNotEmpty()) WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
         }
         return webView
     }
@@ -125,9 +170,56 @@ object WebConfig {
         WebView.setWebContentsDebuggingEnabled(false)
     }
 
+    fun cookieManager(mode: TabMode, profile: String = ""): CookieManager {
+        val name = profileName(mode, profile)
+        if (name != null && isMultiProfileSupported()) {
+            androidx.webkit.ProfileStore.getInstance().getProfile(name)?.cookieManager?.let { return it }
+        }
+        return CookieManager.getInstance()
+    }
+
+    fun webStorage(mode: TabMode, profile: String = ""): android.webkit.WebStorage {
+        val name = profileName(mode, profile)
+        if (name != null && isMultiProfileSupported()) {
+            androidx.webkit.ProfileStore.getInstance().getProfile(name)?.webStorage?.let { return it }
+        }
+        return android.webkit.WebStorage.getInstance()
+    }
+
+    /** Clears cookies and site storage of the main profile and of every user profile. */
+    fun clearAllSiteData(userProfiles: List<String>, cookies: Boolean, storage: Boolean) {
+        val managers = buildList {
+            add(CookieManager.getInstance() to android.webkit.WebStorage.getInstance())
+            if (isMultiProfileSupported()) userProfiles.forEach { p ->
+                androidx.webkit.ProfileStore.getInstance().getProfile(USER_PROFILE_PREFIX + p)?.let { add(it.cookieManager to it.webStorage) }
+            }
+        }
+        managers.forEach { (cm, ws) ->
+            if (cookies) { cm.removeAllCookies(null); cm.flush() }
+            if (storage) ws.deleteAllData()
+        }
+    }
+
+    /** Deletes a user profile with all its data; its tabs must already be destroyed. */
+    fun deleteUserProfile(profile: String) {
+        if (!isMultiProfileSupported()) return
+        val name = USER_PROFILE_PREFIX + profile
+        try {
+            androidx.webkit.ProfileStore.getInstance().deleteProfile(name)
+        } catch (_: Exception) {
+            try {
+                androidx.webkit.ProfileStore.getInstance().getProfile(name)?.let {
+                    it.cookieManager.removeAllCookies(null)
+                    it.webStorage.deleteAllData()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** Cookie header for a download request, taken from the same profile the tab uses. */
-    fun cookiesFor(webView: WebView, mode: TabMode, url: String): String? {
-        val name = profileName(mode)
+    fun cookiesFor(webView: WebView, mode: TabMode, url: String, profile: String = ""): String? {
+        val name = profileName(mode, profile)
         if (name != null && isMultiProfileSupported()) {
             return androidx.webkit.ProfileStore.getInstance().getProfile(name)?.cookieManager?.getCookie(url)
         }

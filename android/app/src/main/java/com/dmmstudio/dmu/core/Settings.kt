@@ -25,6 +25,11 @@ data class Settings(
     val accentColor: String = "#2f6df6",
     val textZoom: Int = 100,                         // 50..200
     val torSocks: String = "127.0.0.1:9050",         // SOCKS5 endpoint (Orbot / Tor) for Tor tabs
+    val startBackground: String = "neon_shield",     // see Backgrounds.ids; "custom" => user image
+    val backgroundDim: Int = 25,                     // 0..80, % of dark overlay on the background
+    val forceZoom: Boolean = true,                   // allow pinch zoom even where the page forbids it
+    val offerSavePasswords: Boolean = true,
+    val profiles: List<String> = emptyList(),        // extra isolated profiles (names validated by ProfileNames)
 ) {
     fun toJson(): String = Json.stringify(
         linkedMapOf(
@@ -34,7 +39,9 @@ data class Settings(
             "clearDataOnExit" to clearDataOnExit, "translateTarget" to translateTarget,
             "translateOffer" to translateOffer, "safeBrowsing" to safeBrowsing, "sleepingTabs" to sleepingTabs,
             "sleepAfterMinutes" to sleepAfterMinutes, "themeMode" to themeMode, "accentColor" to accentColor,
-            "textZoom" to textZoom, "torSocks" to torSocks,
+            "textZoom" to textZoom, "torSocks" to torSocks, "startBackground" to startBackground,
+            "backgroundDim" to backgroundDim, "forceZoom" to forceZoom, "offerSavePasswords" to offerSavePasswords,
+            "profiles" to profiles,
         )
     )
 
@@ -70,6 +77,11 @@ data class Settings(
                 accentColor = if (hex.matches(accent)) accent else d.accentColor,
                 textZoom = o["textZoom"].asInt(d.textZoom).coerceIn(50, 200),
                 torSocks = o["torSocks"].asString(d.torSocks).takeIf { UrlUtils.parseHostPort(it) != null } ?: d.torSocks,
+                startBackground = o["startBackground"].asString(d.startBackground).takeIf { it in Backgrounds.ids } ?: d.startBackground,
+                backgroundDim = o["backgroundDim"].asInt(d.backgroundDim).coerceIn(0, 80),
+                forceZoom = o["forceZoom"].asBool(d.forceZoom),
+                offerSavePasswords = o["offerSavePasswords"].asBool(d.offerSavePasswords),
+                profiles = o["profiles"].asList().orEmpty().mapNotNull { (it as? String)?.takeIf(ProfileNames::isValid) }.distinct().take(ProfileNames.MAX),
             )
         }
     }
@@ -90,3 +102,16 @@ fun Settings.withoutPolicyFields(user: Settings, policy: Policy): Settings = cop
     httpsOnly = if (policy.httpsOnly != null) user.httpsOnly else httpsOnly,
     clearDataOnExit = if (policy.clearDataOnExit != null) user.clearDataOnExit else clearDataOnExit,
 )
+
+/** Start-page backgrounds. "custom" is the user's own image (stored by the app); "none" is the plain theme colour. */
+object Backgrounds {
+    val ids: Set<String> = setOf("none", "neon_shield", "app_icon", "cyber_grid", "aurora", "circuit", "dawn", "custom")
+    val lightIds: Set<String> = setOf("dawn")
+}
+
+/** Same alphabet as the desktop `--profile=` argument. */
+object ProfileNames {
+    const val MAX = 12
+    private val pattern = Regex("^[A-Za-z0-9_-]{1,32}$")
+    fun isValid(name: String): Boolean = pattern.matches(name)
+}

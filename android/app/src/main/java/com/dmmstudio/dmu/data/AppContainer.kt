@@ -34,6 +34,7 @@ class AppContainer(context: Context) {
     val permissions = PermissionsRepository(File(profileDir, "permissions.json"), scope)
     val filters = FilterRepository(File(profileDir, "filters.txt"), policyRepo.policy)
     val sessionFile = File(profileDir, "session.json")
+    val vault = PasswordVault(File(profileDir, "vault.bin"))
 }
 
 /** Policy comes from Android managed configuration (key `policy_json`). Invalid policy => fail closed. */

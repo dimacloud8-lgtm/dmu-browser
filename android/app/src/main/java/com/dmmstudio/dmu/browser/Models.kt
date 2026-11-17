@@ -1,5 +1,7 @@
 package com.dmmstudio.dmu.browser
 
+import android.net.Uri
+
 enum class SitePermission(val key: String, val label: String, val androidPermissions: List<String>) {
     Camera("camera", "Камера", listOf(android.Manifest.permission.CAMERA)),
     Microphone("microphone", "Мікрофон", listOf(android.Manifest.permission.RECORD_AUDIO)),
@@ -41,9 +43,11 @@ class DownloadRequest(
     val dangerous: Boolean,
 )
 
+class ShotResult(val uri: Uri?, val label: String)
+
 class LinkMenu(val url: String?, val imageUrl: String?, val mode: TabMode)
 
-enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions, About }
+enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions, About, Appearance, SiteData, Profiles, Passwords }
 
 /** Result of the navigation policy check, shared by address-bar loads and WebView callbacks. */
 sealed interface Nav {
@@ -51,3 +55,8 @@ sealed interface Nav {
     data object Consumed : Nav
     data class Redirect(val url: String) : Nav
 }
+
+class SiteOrigin(val origin: String, val usage: Long)
+
+/** Login form seen on a page; nothing is stored until the user confirms. */
+class SavePrompt(val host: String, val username: String, val password: String, val update: Boolean)
