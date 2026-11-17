@@ -71,7 +71,8 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
 
     // --- ready-made themes (mode + accent + background in one click)
     auto *presetBox = new QGroupBox(QStringLiteral("Готові теми"), this);
-    auto *presetLayout = new QHBoxLayout(presetBox);
+    auto *presetLayout = new QGridLayout(presetBox);
+    int presetIndex = 0;
     for (const theme::ThemePreset &preset : theme::themePresets()) {
         auto *button = new QToolButton(presetBox);
         button->setText(preset.name);
@@ -79,10 +80,10 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
         button->setIcon(QIcon(theme::backgroundResourcePath(preset.background, true)));
         button->setIconSize(QSize(96, 60));
         button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        presetLayout->addWidget(button);
+        presetLayout->addWidget(button, presetIndex / 4, presetIndex % 4);
+        ++presetIndex;
         connect(button, &QToolButton::clicked, this, [this, preset] { applyPreset(preset); });
     }
-    presetLayout->addStretch(1);
     layout->insertWidget(0, presetBox);
 
     // --- start-page background
@@ -215,7 +216,7 @@ void AppearanceDialog::applyPreset(const theme::ThemePreset &preset)
 void AppearanceDialog::selectBackground(const QString &id)
 {
     settings_.startBackground = id;
-    if (theme::startBackgroundImage(settings_).isNull()) settings_.accentFromImage = false;
+    if (theme::startBackgroundImage(settings_).isNull()) settings_.accentFromImage = false;  // none / animated
     syncControls();
     emitPreview();
 }
@@ -275,13 +276,13 @@ void AppearanceDialog::syncControls()
         const QSignalBlocker block(button);
         button->setChecked(button->property("backgroundId").toString() == settings_.startBackground);
     }
-    const bool hasImage = !theme::startBackgroundImage(settings_).isNull();
+    const bool hasImage = !theme::startBackgroundImage(settings_).isNull();  // animated: no image to sample
     fromImage_->setEnabled(hasImage);
     {
         const QSignalBlocker block(fromImage_);
         fromImage_->setChecked(hasImage && settings_.accentFromImage);
     }
-    dim_->setEnabled(hasImage);
+    dim_->setEnabled(theme::hasStartBackground(settings_));
     {
         const QSignalBlocker block(dim_);
         dim_->setValue(settings_.backgroundDim);

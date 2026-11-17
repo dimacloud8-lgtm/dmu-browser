@@ -152,13 +152,17 @@ private slots:
     void builtInBackgroundsAreResolvable()
     {
         // Every built-in id has artwork + thumbnail, and the id list matches the settings whitelist.
-        QCOMPARE(theme::backgrounds().size(), builtInBackgroundIds().size());
+        QCOMPARE(theme::backgrounds().size(), builtInBackgroundIds().size() + animatedBackgroundIds().size());
         for (const auto &background : theme::backgrounds()) {
-            QVERIFY(builtInBackgroundIds().contains(background.id));
-            QVERIFY2(!QImage(theme::backgroundResourcePath(background.id, false)).isNull(), qPrintable(background.id));
+            QCOMPARE(background.animated, animatedBackgroundIds().contains(background.id));
+            QVERIFY(background.animated || builtInBackgroundIds().contains(background.id));
+            // animated backgrounds are drawn by the start page: thumbnail only
+            QCOMPARE(QImage(theme::backgroundResourcePath(background.id, false)).isNull(), background.animated);
             QVERIFY2(!QImage(theme::backgroundResourcePath(background.id, true)).isNull(), qPrintable(background.id));
         }
-        for (const auto &preset : theme::themePresets()) QVERIFY(builtInBackgroundIds().contains(preset.background));
+        QVERIFY(theme::isAnimatedBackground("anim_grid"));
+        QVERIFY(!theme::isAnimatedBackground("dawn"));
+        for (const auto &preset : theme::themePresets()) QVERIFY(isValidStartBackground(preset.background));
         QVERIFY(theme::isLightBackground("dawn"));
         QVERIFY(!theme::isLightBackground("aurora"));
         QVERIFY(theme::backgroundResourcePath("../x", false).isEmpty());
@@ -171,6 +175,10 @@ private slots:
         QVERIFY(theme::startBackgroundImage(s).isNull());
         s.startBackground = "custom";  // no stored image
         QVERIFY(theme::startBackgroundDataUrl(s).isEmpty());
+        s.startBackground = "anim_aurora";
+        QVERIFY(theme::startBackgroundDataUrl(s).isEmpty() && theme::hasStartBackground(s));
+        s.startBackground = "none";
+        QVERIFY(!theme::hasStartBackground(s));
     }
 
     void appearanceDialogPresetsAndBackgrounds()

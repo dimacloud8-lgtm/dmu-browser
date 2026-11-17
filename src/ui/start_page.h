@@ -17,6 +17,7 @@ struct StartPageModel {
     QString backgroundDataUrl;    // "data:image/jpeg;base64,…" or empty
     bool backgroundLight{false};  // light artwork: dark text, white veil
     int backgroundDim{25};        // 0..80, % of the veil
+    QString animation;            // "anim_aurora" | "anim_stars" | "anim_grid" | "anim_waves" or empty
 };
 
 // Static, script-free page protected by a strict CSP. All dynamic values

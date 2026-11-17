@@ -193,6 +193,9 @@ fun SettingsScreen(vm: BrowserViewModel, s: Settings) {
                 if (UrlUtils.parseHostPort(torSocks) != null) vm.updateSettings { it.copy(torSocks = torSocks.trim()) } else vm.toast("Некоректна адреса")
             }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Зберегти адресу SOCKS") }
 
+            Section("Вигляд")
+            TextButton(onClick = { vm.overlay = Overlay.Appearance }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Теми, фони й анімація…") }
+
             Section("Система")
             TextButton(onClick = { requestDefaultBrowser(context as Activity) }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Зробити браузером за замовчуванням") }
             if (vm.policyRepo().isManaged) Text("Застосовано політику організації.", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)

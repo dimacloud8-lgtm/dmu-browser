@@ -29,6 +29,7 @@ struct Background {
     QString id;
     QString name;
     bool light;  // light artwork: the start page uses dark text and a white veil
+    bool animated{false};  // drawn by the start page (CSS), no full-size image
 };
 const QList<Background> &backgrounds();
 
@@ -43,12 +44,16 @@ const QList<ThemePreset> &themePresets();
 
 QString backgroundResourcePath(const QString &id, bool thumbnail);
 bool isLightBackground(const QString &id);
+bool isAnimatedBackground(const QString &id);
 
 // The image chosen in `settings` (built-in or custom); null when none.
 QImage startBackgroundImage(const Settings &settings);
 
 // "data:image/jpeg;base64,…" for the chosen start-page background (empty when none/unusable).
 QString startBackgroundDataUrl(const Settings &settings);
+
+// True when `settings` selects something that can be drawn behind the start page.
+bool hasStartBackground(const Settings &settings);
 
 // Dominant, reasonably saturated colour of an image (fallback: average colour).
 QColor accentFromImage(const QImage &image);

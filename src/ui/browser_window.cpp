@@ -946,6 +946,7 @@ void BrowserWindow::showStartPage(BrowserTab *tab)
     model.dark = theme::effectiveDark(settings_.themeMode);
     model.accent = theme::effectiveAccent(settings_).name();
     model.backgroundDataUrl = theme::startBackgroundDataUrl(settings_);
+    if (theme::isAnimatedBackground(settings_.startBackground)) model.animation = settings_.startBackground;
     model.backgroundLight = settings_.startBackground != QLatin1String("custom")
         && theme::isLightBackground(settings_.startBackground);
     model.backgroundDim = settings_.backgroundDim;

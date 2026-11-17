@@ -40,6 +40,10 @@ const QList<Background> &backgrounds()
         {QStringLiteral("aurora"), QStringLiteral("Полярне сяйво"), false},
         {QStringLiteral("circuit"), QStringLiteral("Схема"), false},
         {QStringLiteral("dawn"), QStringLiteral("Світанок"), true},
+        {QStringLiteral("anim_aurora"), QStringLiteral("Живе сяйво ▶"), false, true},
+        {QStringLiteral("anim_stars"), QStringLiteral("Зоряний політ ▶"), false, true},
+        {QStringLiteral("anim_grid"), QStringLiteral("Рухома сітка ▶"), false, true},
+        {QStringLiteral("anim_waves"), QStringLiteral("Хвилі ▶"), false, true},
     };
     return list;
 }
@@ -53,13 +57,16 @@ const QList<ThemePreset> &themePresets()
         {QStringLiteral("Полярне сяйво"), QStringLiteral("dark"), QColor("#1de9b6"), QStringLiteral("aurora")},
         {QStringLiteral("Схема"), QStringLiteral("dark"), QColor("#2f6df6"), QStringLiteral("circuit")},
         {QStringLiteral("Світанок"), QStringLiteral("light"), QColor("#2f6df6"), QStringLiteral("dawn")},
+        {QStringLiteral("Живе сяйво ▶"), QStringLiteral("dark"), QColor("#1de9b6"), QStringLiteral("anim_aurora")},
+        {QStringLiteral("Рухома сітка ▶"), QStringLiteral("dark"), QColor("#ff3ea5"), QStringLiteral("anim_grid")},
     };
     return list;
 }
 
 QString backgroundResourcePath(const QString &id, bool thumbnail)
 {
-    if (!builtInBackgroundIds().contains(id)) return {};
+    const bool builtIn = builtInBackgroundIds().contains(id);
+    if (!builtIn && !(thumbnail && animatedBackgroundIds().contains(id))) return {};
     return QStringLiteral(":/backgrounds/%1%2.jpg").arg(thumbnail ? QStringLiteral("th_") : QString(), id);
 }
 
@@ -163,6 +170,17 @@ QColor accentFromImage(const QImage &image)
     float h, s, v, a;
     color.getHsvF(&h, &s, &v, &a);
     return QColor::fromHsvF(std::max(h, 0.f), std::clamp(s, 0.35f, 0.9f), std::clamp(v, 0.45f, 0.85f));
+}
+
+bool isAnimatedBackground(const QString &id)
+{
+    return animatedBackgroundIds().contains(id);
+}
+
+bool hasStartBackground(const Settings &settings)
+{
+    if (isAnimatedBackground(settings.startBackground)) return true;
+    return !startBackgroundImage(settings).isNull();
 }
 
 QImage startBackgroundImage(const Settings &settings)

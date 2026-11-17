@@ -36,6 +36,8 @@ struct Settings {
 // Built-in start-page backgrounds (same set as the Android app). "none" and
 // "custom" are valid values of Settings::startBackground but are not built in.
 const QStringList &builtInBackgroundIds();
+// Animated (CSS-only) backgrounds: no image file, drawn by the start page itself.
+const QStringList &animatedBackgroundIds();
 bool isValidStartBackground(const QString &id);
 
 Settings loadSettings(const QString &path);

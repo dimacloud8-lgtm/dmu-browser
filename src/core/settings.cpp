@@ -18,9 +18,18 @@ const QStringList &builtInBackgroundIds()
     return ids;
 }
 
+const QStringList &animatedBackgroundIds()
+{
+    static const QStringList ids{
+        QStringLiteral("anim_aurora"), QStringLiteral("anim_stars"),
+        QStringLiteral("anim_grid"), QStringLiteral("anim_waves")};
+    return ids;
+}
+
 bool isValidStartBackground(const QString &id)
 {
-    return id == QLatin1String("none") || id == QLatin1String("custom") || builtInBackgroundIds().contains(id);
+    return id == QLatin1String("none") || id == QLatin1String("custom")
+        || builtInBackgroundIds().contains(id) || animatedBackgroundIds().contains(id);
 }
 
 namespace {

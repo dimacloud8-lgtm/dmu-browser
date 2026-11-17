@@ -105,7 +105,9 @@ fun Settings.withoutPolicyFields(user: Settings, policy: Policy): Settings = cop
 
 /** Start-page backgrounds. "custom" is the user's own image (stored by the app); "none" is the plain theme colour. */
 object Backgrounds {
-    val ids: Set<String> = setOf("none", "neon_shield", "app_icon", "cyber_grid", "aurora", "circuit", "dawn", "custom")
+    /** Drawn by the app itself (Compose Canvas); there is no full-size image for these. */
+    val animatedIds: Set<String> = setOf("anim_aurora", "anim_stars", "anim_grid", "anim_waves")
+    val ids: Set<String> = setOf("none", "neon_shield", "app_icon", "cyber_grid", "aurora", "circuit", "dawn", "custom") + animatedIds
     val lightIds: Set<String> = setOf("dawn")
 }
 

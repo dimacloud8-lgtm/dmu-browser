@@ -1004,7 +1004,7 @@ private slots:
         legacy.setValue("backgroundImage", image);
         legacy.sync();
         QCOMPARE(loadSettings(dir.filePath("legacy.ini")).startBackground, QString("custom"));
-        QVERIFY(isValidStartBackground("none") && isValidStartBackground("dawn"));
+        QVERIFY(isValidStartBackground("none") && isValidStartBackground("dawn") && isValidStartBackground("anim_stars"));
         QVERIFY(!isValidStartBackground("x"));
     }
 
@@ -1026,6 +1026,36 @@ private slots:
         StartPageModel clamped = dark;
         clamped.backgroundDim = 999;
         QVERIFY(buildStartPageHtml(clamped).contains("rgba(0,0,0,0.80)"));
+    }
+
+    void startPageAnimatedBackgrounds()
+    {
+        for (const QString id : {"anim_aurora", "anim_stars", "anim_grid", "anim_waves"}) {
+            StartPageModel model;
+            model.animation = id;
+            model.backgroundDim = 30;
+            const QString html = buildStartPageHtml(model);
+            QVERIFY2(html.contains("class=\"bg " + id.mid(5) + "\""), qPrintable(id));
+            QVERIFY2(html.contains("@keyframes"), qPrintable(id));
+            QVERIFY(html.contains("prefers-reduced-motion"));
+            QVERIFY(html.contains("rgba(0,0,0,0.30)"));
+            QVERIFY(!html.contains("<script"));
+            QVERIFY(html.contains("style-src 'unsafe-inline'; img-src data:"));  // CSP unchanged
+            QVERIFY(!html.contains("%9") && !html.contains("%8"));              // all placeholders filled
+        }
+        // The data URL inside the wave CSS must survive substitution intact.
+        StartPageModel waves;
+        waves.animation = "anim_waves";
+        QVERIFY(buildStartPageHtml(waves).contains("data:image/svg+xml,%3Csvg xmlns="));
+        // Unknown ids and hostile values never reach the page.
+        StartPageModel hostile;
+        hostile.animation = "anim_x;}body{display:none";
+        const QString safe = buildStartPageHtml(hostile);
+        QVERIFY(!safe.contains("display:none") && !safe.contains("class=\"bg"));
+        // A bookmark titled "%6" must not be replaced by the version string.
+        StartPageModel tricky;
+        tricky.shortcuts.append({"%6 %8", QUrl("https://example.com")});
+        QVERIFY(buildStartPageHtml(tricky).contains("<b>%6 %8</b>"));
     }
 
     // ---- reader mode

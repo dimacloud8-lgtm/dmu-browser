@@ -72,6 +72,11 @@ fun backgroundRes(id: String, thumbnail: Boolean = false): Int? = when (id) {
     "aurora" -> if (thumbnail) R.drawable.th_aurora else R.drawable.bg_aurora
     "circuit" -> if (thumbnail) R.drawable.th_circuit else R.drawable.bg_circuit
     "dawn" -> if (thumbnail) R.drawable.th_dawn else R.drawable.bg_dawn
+    // Animated backgrounds are drawn by AnimatedBackground; only their thumbnails are files.
+    "anim_aurora" -> if (thumbnail) R.drawable.th_anim_aurora else null
+    "anim_stars" -> if (thumbnail) R.drawable.th_anim_stars else null
+    "anim_grid" -> if (thumbnail) R.drawable.th_anim_grid else null
+    "anim_waves" -> if (thumbnail) R.drawable.th_anim_waves else null
     else -> null
 }
 
@@ -84,6 +89,8 @@ private val bgOptions = listOf(
     BgOption("none", "Без фону"), BgOption("neon_shield", "Неоновий щит"), BgOption("app_icon", "Орбіта DMU"),
     BgOption("cyber_grid", "Кібер-сітка"), BgOption("aurora", "Полярне сяйво"), BgOption("circuit", "Схема"),
     BgOption("dawn", "Світанок"),
+    BgOption("anim_aurora", "Живе сяйво ▶"), BgOption("anim_stars", "Зоряний політ ▶"),
+    BgOption("anim_grid", "Рухома сітка ▶"), BgOption("anim_waves", "Хвилі ▶"),
 )
 
 private class ThemePreset(val title: String, val mode: String, val accent: String, val background: String)
@@ -95,6 +102,8 @@ private val presets = listOf(
     ThemePreset("Полярне сяйво", "dark", "#1de9b6", "aurora"),
     ThemePreset("Схема", "dark", "#2f6df6", "circuit"),
     ThemePreset("Світанок", "light", "#2f6df6", "dawn"),
+    ThemePreset("Живе сяйво ▶", "dark", "#1de9b6", "anim_aurora"),
+    ThemePreset("Рухома сітка ▶", "dark", "#ff3ea5", "anim_grid"),
 )
 
 private val accentChoices = listOf("#2f6df6", "#00b0ff", "#1de9b6", "#0b8043", "#ff3ea5", "#e8710a", "#7b1fa2", "#d93025")
@@ -102,6 +111,7 @@ private val accentChoices = listOf("#2f6df6", "#00b0ff", "#1de9b6", "#0b8043", "
 fun backgroundAvailable(vm: BrowserViewModel, s: Settings): Boolean = when (s.startBackground) {
     "none" -> false
     "custom" -> vm.backgroundImagePath() != null
+    in Backgrounds.animatedIds -> true
     else -> backgroundRes(s.startBackground) != null
 }
 
@@ -110,7 +120,9 @@ fun backgroundAvailable(vm: BrowserViewModel, s: Settings): Boolean = when (s.st
 fun ThemedBackground(vm: BrowserViewModel, s: Settings, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     Box(modifier) {
         if (backgroundAvailable(vm, s)) {
-            if (s.startBackground == "custom") {
+            if (s.startBackground in Backgrounds.animatedIds) {
+                AnimatedBackground(s.startBackground, Modifier.matchParentSize())
+            } else if (s.startBackground == "custom") {
                 val bitmap = remember(vm.backgroundVersion) { vm.backgroundImagePath()?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
                 if (bitmap != null) Image(bitmap, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             } else {

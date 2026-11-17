@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,6 +64,7 @@ import com.dmmstudio.dmu.browser.BrowserViewModel
 import com.dmmstudio.dmu.browser.Overlay
 import com.dmmstudio.dmu.browser.TabMode
 import com.dmmstudio.dmu.browser.TabState
+import com.dmmstudio.dmu.core.Backgrounds
 import com.dmmstudio.dmu.core.Settings
 import com.dmmstudio.dmu.core.Translate
 import com.dmmstudio.dmu.core.UrlUtils
@@ -124,6 +127,10 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             Overlay.Settings -> SettingsScreen(vm, settings)
             Overlay.Permissions -> PermissionsScreen(vm)
             Overlay.About -> AboutScreen(vm)
+            Overlay.Appearance -> AppearanceScreen(vm, settings)
+            Overlay.SiteData -> SiteDataScreen(vm)
+            Overlay.Profiles -> ProfilesScreen(vm, settings)
+            Overlay.Passwords -> PasswordsScreen(vm, settings)
             else -> BrowserChrome(vm, settings)
         }
     }
@@ -145,7 +152,7 @@ private fun BrowserChrome(vm: BrowserViewModel, settings: Settings) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 tab.crashed -> CrashedPage(vm, tab)
-                tab.isStartPage -> StartPage(vm, tab)
+                tab.isStartPage -> StartPage(vm, tab, settings)
                 else -> WebHost(vm, tab)
             }
         }
@@ -287,9 +294,18 @@ private fun ChromeMenu(vm: BrowserViewModel, tab: TabState, expanded: Boolean, d
             if (tab.translated) vm.showOriginal(tab) else vm.translatePage(tab)
         })
         add(item(if (tab.desktopSite) "Мобільна версія сайту" else "Версія для ПК", hasPage) { vm.toggleDesktop(tab) })
+        add(item("Масштаб сторінки", hasPage) { vm.zoomDialog = true })
         add(item("Друк / PDF", hasPage) { vm.print(tab) })
+        add(item("Знімок екрана", hasPage && !tab.isIsolated) { vm.takeScreenshot() })
+        add(item("Зберегти сторінку", hasPage && !tab.isIsolated) { vm.savePage() })
         add(item("Поділитися", hasPage && tab.mode != TabMode.Tor) { vm.share(tab) })
+        add(item("Заповнити пароль", hasPage && tab.mode == TabMode.Normal && vm.policy.allowPasswordSaving) { vm.fillPassword() })
+        add(item("Паролі", tab.mode == TabMode.Normal && vm.policy.allowPasswordSaving) { vm.openPasswords() })
+        add(item("Профілі", vm.policy.allowPrivateTabs) { vm.overlay = Overlay.Profiles })
         add(item("Дозволи сайтів") { vm.overlay = Overlay.Permissions })
+        add(item("Cookie та дані сайтів") { vm.overlay = Overlay.SiteData })
+        add(item("Очистити дані…") { vm.clearDataDialog = true })
+        add(item("Оформлення") { vm.overlay = Overlay.Appearance })
         add(item("Налаштування") { vm.overlay = Overlay.Settings })
         add(item("Про програму") { vm.overlay = Overlay.About })
     }
@@ -351,50 +367,70 @@ private fun CrashedPage(vm: BrowserViewModel, tab: TabState) {
 }
 
 @Composable
-private fun StartPage(vm: BrowserViewModel, tab: TabState) {
+private fun StartPage(vm: BrowserViewModel, tab: TabState, settings: Settings) {
     val bookmarks = vm.bookmarks.items.collectAsState().value.take(8)
-    Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.height(48.dp))
-        Text("DMU", fontSize = 44.sp, color = MaterialTheme.colorScheme.primary)
-        val note = when {
-            vm.policyError != null -> "Політику організації пошкоджено: перегляд вимкнено.\n${vm.policyError}"
-            tab.mode == TabMode.Tor -> "Tor-сесія: увесь трафік вкладок іде через SOCKS-проксі Tor. Це не Tor Browser: захисту від fingerprinting немає."
-            tab.mode == TabMode.Private -> "Приватна вкладка: історія, cookie й кеш не зберігаються."
-            else -> "Приватність за замовчуванням: HTTPS-only, блокування трекерів."
-        }
-        var query by remember(tab.id) { mutableStateOf("") }
-        val focusManager = LocalFocusManager.current
-        Row(
-            Modifier.fillMaxWidth().padding(top = 20.dp).clip(RoundedCornerShape(26.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
-                keyboardActions = KeyboardActions(onGo = {
-                    if (query.isNotBlank()) vm.navigate(tab, query)
-                    focusManager.clearFocus()
-                }),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) Text("Пошук або адреса", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
-                        inner()
+    val themed = backgroundAvailable(vm, settings)
+    val light = settings.startBackground in Backgrounds.lightIds
+    val logoArt = themed && settings.startBackground in logoBackgrounds
+    // Over artwork the page colours must not depend on the system theme.
+    val textColor = when {
+        !themed -> MaterialTheme.colorScheme.onSurface
+        light -> Color(0xFF14161A)
+        else -> Color.White
+    }
+    val fieldColor = when {
+        !themed -> MaterialTheme.colorScheme.surfaceVariant
+        light -> Color.White.copy(alpha = 0.82f)
+        else -> Color.Black.copy(alpha = 0.45f)
+    }
+    val accent = if (themed && !light) Color.White else MaterialTheme.colorScheme.primary
+    ThemedBackground(vm, settings, Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (logoArt) Spacer(Modifier.fillMaxHeight(0.36f)) // the artwork carries the logo
+            else {
+                Box(Modifier.height(48.dp))
+                Text("DMU", fontSize = 44.sp, color = if (themed) textColor else MaterialTheme.colorScheme.primary)
+            }
+            val note = when {
+                vm.policyError != null -> "Політику організації пошкоджено: перегляд вимкнено.\n${vm.policyError}"
+                tab.mode == TabMode.Tor -> "Tor-сесія: увесь трафік вкладок іде через SOCKS-проксі Tor. Це не Tor Browser: захисту від fingerprinting немає."
+                tab.mode == TabMode.Private -> "Приватна вкладка: історія, cookie й кеш не зберігаються."
+                else -> "Приватність за замовчуванням: HTTPS-only, блокування трекерів."
+            }
+            var query by remember(tab.id) { mutableStateOf("") }
+            val focusManager = LocalFocusManager.current
+            Row(
+                Modifier.fillMaxWidth().padding(top = 20.dp).clip(RoundedCornerShape(26.dp)).background(fieldColor)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = textColor),
+                    cursorBrush = SolidColor(accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
+                    keyboardActions = KeyboardActions(onGo = {
+                        if (query.isNotBlank()) vm.navigate(tab, query)
+                        focusManager.clearFocus()
+                    }),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) Text("Пошук або адреса", color = textColor.copy(alpha = 0.6f))
+                            inner()
+                        }
+                    },
+                )
+                if (vm.voiceSearchAvailable(tab)) Text("🎤", fontSize = 22.sp, modifier = Modifier.padding(start = 10.dp).clickable { vm.startVoiceSearch() })
+            }
+            Text(note, Modifier.padding(vertical = 16.dp), fontSize = 13.sp, color = textColor.copy(alpha = 0.75f))
+            if (tab.mode == TabMode.Normal) {
+                bookmarks.forEach { b ->
+                    Row(Modifier.fillMaxWidth().clickable { vm.navigate(tab, b.url) }.padding(vertical = 10.dp)) {
+                        Text(b.title.ifBlank { b.url }, maxLines = 1, overflow = TextOverflow.Ellipsis, color = textColor)
                     }
-                },
-            )
-            if (vm.voiceSearchAvailable(tab)) Text("🎤", fontSize = 22.sp, modifier = Modifier.padding(start = 10.dp).clickable { vm.startVoiceSearch() })
-        }
-        Text(note, Modifier.padding(vertical = 16.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-        if (tab.mode == TabMode.Normal) {
-            bookmarks.forEach { b ->
-                Row(Modifier.fillMaxWidth().clickable { vm.navigate(tab, b.url) }.padding(vertical = 10.dp)) {
-                    Text(b.title.ifBlank { b.url }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -415,4 +451,5 @@ private fun DialogHost(vm: BrowserViewModel) {
         }
     }
     Dialogs(vm)
+    FeatureDialogs(vm)
 }
