@@ -1,0 +1,906 @@
+package com.dmmstudio.dmu.browser
+
+import android.app.Activity
+import android.app.Application
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.MutableContextWrapper
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.os.Message
+import android.os.SystemClock
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebStorage
+import android.webkit.WebView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dmmstudio.dmu.DmuApplication
+import com.dmmstudio.dmu.core.FileUtils
+import com.dmmstudio.dmu.core.HostFilter
+import com.dmmstudio.dmu.core.Json
+import com.dmmstudio.dmu.core.Json.asList
+import com.dmmstudio.dmu.core.Json.asObject
+import com.dmmstudio.dmu.core.Json.asString
+import com.dmmstudio.dmu.core.Pages
+import com.dmmstudio.dmu.core.ParsedUrl
+import com.dmmstudio.dmu.core.PermissionRules
+import com.dmmstudio.dmu.core.Policy
+import com.dmmstudio.dmu.core.Reader
+import com.dmmstudio.dmu.core.Settings
+import com.dmmstudio.dmu.core.Translate
+import com.dmmstudio.dmu.core.UrlUtils
+import com.dmmstudio.dmu.core.isNavigationAllowed
+import com.dmmstudio.dmu.data.SessionCodec
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.SecureRandom
+
+/** Single owner of tabs and every browser decision. WebView callbacks only forward here. */
+class BrowserViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = (application as DmuApplication).container
+    private val app: Application get() = getApplication()
+
+    val settingsFlow = container.settings.effective
+    val settings: Settings get() = settingsFlow.value
+    val policy: Policy get() = container.policyRepo.policy
+    val policyError: String? get() = container.policyRepo.error
+    val filter: HostFilter get() = container.filters.filter
+    val history get() = container.history
+    val bookmarks get() = container.bookmarks
+    val permissionRules get() = container.permissions
+    fun policyRepo() = container.policyRepo
+    fun updateSettings(transform: (Settings) -> Settings) = container.settings.update(transform)
+    fun importFilter(text: String, merge: Boolean): String? = container.filters.import(text, merge)
+
+    // ---- observable UI state ----
+    val tabs = mutableStateListOf<TabState>()
+    var selectedId by mutableLongStateOf(-1L)
+        private set
+    var overlay by mutableStateOf(Overlay.None)
+    var message by mutableStateOf<String?>(null)
+    var permissionPrompt by mutableStateOf<PermissionPrompt?>(null)
+        private set
+    var jsDialog by mutableStateOf<JsDialogRequest?>(null)
+        private set
+    var downloadRequest by mutableStateOf<DownloadRequest?>(null)
+    var linkMenu by mutableStateOf<LinkMenu?>(null)
+    var customView by mutableStateOf<View?>(null)
+        private set
+    var torActive by mutableStateOf(false)
+        private set
+    var torBusy by mutableStateOf(false)
+        private set
+    var torHelp by mutableStateOf(false)
+    var pendingSelectAfterTorEnd by mutableStateOf<TabState?>(null)
+    var findVisible by mutableStateOf(false)
+    var findOrdinal by mutableIntStateOf(0)
+    var findCount by mutableIntStateOf(0)
+
+    val selected: TabState? get() = tabs.firstOrNull { it.id == selectedId }
+
+    // ---- internals ----
+    private var activity: Activity? = null
+    private val contextWrappers = ArrayList<MutableContextWrapper>()
+    private var nextTabId = 1L
+    private val promptQueue = ArrayDeque<PermissionPrompt>()
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var lastPopupMs = 0L
+    private val sessionHttpExceptions = HashSet<String>()
+    private val random = SecureRandom()
+    private val assetCache = HashMap<String, String>()
+
+    /** Set by MainActivity. */
+    var launchFileChooser: ((Intent) -> Unit)? = null
+    var requestRuntimePermissions: ((Array<String>, (Boolean) -> Unit) -> Unit)? = null
+
+    init {
+        restoreOrStart()
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000)
+                sleepIdleTabs()
+            }
+        }
+    }
+
+    // ---------- activity binding ----------
+
+    fun attachActivity(a: Activity) {
+        activity = a
+        contextWrappers.forEach { it.setBaseContext(a) }
+    }
+
+    fun detachActivity(a: Activity) {
+        if (activity !== a) return
+        activity = null
+        contextWrappers.forEach { it.setBaseContext(app) }
+    }
+
+    fun onForeground(foreground: Boolean) {
+        val current = selected?.webView
+        if (foreground) current?.onResume() else {
+            current?.onPause()
+            CookieManager.getInstance().flush()
+            saveSession()
+        }
+    }
+
+    // ---------- tabs ----------
+
+    private fun restoreOrStart() {
+        val saved = if (settings.restoreSession) {
+            AtomicFileRead.text(container.sessionFile)?.let(SessionCodec::decode)
+        } else null
+        if (saved != null && saved.urls.isNotEmpty()) {
+            saved.urls.forEachIndexed { i, url ->
+                tabs += TabState(nextTabId++, TabMode.Normal, url, saved.titles.getOrElse(i) { "" })
+            }
+            selectTab(tabs[saved.selected.coerceIn(0, tabs.lastIndex)])
+        } else {
+            val tab = newTab(TabMode.Normal) ?: return
+            val home = settings.homepage
+            if (home.isNotEmpty()) navigate(tab, home)
+        }
+    }
+
+    fun newTab(mode: TabMode, url: String = "", select: Boolean = true): TabState? {
+        if (mode == TabMode.Private && (!policy.allowPrivateTabs || !WebConfig.isMultiProfileSupported())) {
+            toast(if (!policy.allowPrivateTabs) "Приватні вкладки заборонено політикою" else "Приватні вкладки потребують новішого WebView")
+            return null
+        }
+        if (mode == TabMode.Tor && !torActive) return null
+        if (mode != TabMode.Tor && torActive) {
+            toast("Спершу завершіть Tor-сесію")
+            return null
+        }
+        val tab = TabState(nextTabId++, mode, url)
+        tabs += tab
+        if (select) selectTab(tab)
+        return tab
+    }
+
+    fun selectTab(tab: TabState) {
+        if (torActive && tab.mode != TabMode.Tor) {
+            pendingSelectAfterTorEnd = tab
+            return
+        }
+        selectedId = tab.id
+        tab.lastActiveMs = System.currentTimeMillis()
+        findVisible = false
+        if (tab.webView == null && (tab.url.isNotEmpty() || tab.savedState != null)) ensureWebView(tab)
+        tab.webView?.onResume()
+    }
+
+    fun closeTab(tab: TabState) {
+        val index = tabs.indexOf(tab)
+        if (index < 0) return
+        destroyWebView(tab)
+        tabs.removeAt(index)
+        val lastOfMode = tabs.none { it.mode == tab.mode }
+        if (tab.mode == TabMode.Tor && lastOfMode) {
+            // endTorSession removes the proxy last and selects the next tab itself.
+            viewModelScope.launch { endTorSession(null) }
+            return
+        }
+        if (tab.mode == TabMode.Private && lastOfMode) WebConfig.wipeProfile(TabMode.Private)
+
+        if (tab.id == selectedId) {
+            val next = tabs.filter { it.mode == tab.mode }.let { same -> same.getOrNull(index.coerceAtMost(same.lastIndex)) }
+                ?: tabs.firstOrNull()
+            if (next != null) selectTab(next) else newTab(if (torActive) TabMode.Tor else TabMode.Normal)
+        }
+    }
+
+    fun closeAll(mode: TabMode) {
+        tabs.filter { it.mode == mode }.toList().forEach { closeTab(it) }
+    }
+
+    private fun createWebView(tab: TabState): WebView? {
+        tab.webView?.let { return it }
+        val wrapper = MutableContextWrapper(activity ?: app)
+        contextWrappers += wrapper
+        val wv = try {
+            WebConfig.create(wrapper, tab.mode, settings)
+        } catch (e: Exception) {
+            contextWrappers -= wrapper
+            toast(e.message ?: "Не вдалося створити вкладку")
+            return null
+        }
+        wv.webViewClient = DmuWebViewClient(this, tab)
+        wv.webChromeClient = DmuChromeClient(this, tab)
+        wv.setDownloadListener { url, ua, cd, mime, _ -> onDownload(tab, url, ua, cd, mime) }
+        wv.setFindListener { ordinal, count, _ -> if (tab.id == selectedId) { findOrdinal = ordinal; findCount = count } }
+        wv.setOnLongClickListener { onLongPress(tab, wv) }
+        if (tab.desktopSite) WebConfig.setDesktopSite(wv, true)
+        tab.webView = wv
+        tab.sleeping = false
+        tab.crashed = false
+        tab.webViewVersion++
+        return wv
+    }
+
+    /** Creates the WebView and restores/loads the tab content (wake-up of sleeping or lazily restored tabs). */
+    fun ensureWebView(tab: TabState): WebView? {
+        if (tab.webView != null) return tab.webView
+        val wv = createWebView(tab) ?: return null
+        val state = tab.savedState
+        tab.savedState = null
+        val restored = state != null && wv.restoreState(state) != null
+        if (!restored && tab.url.isNotEmpty()) loadInTab(tab, tab.url)
+        return wv
+    }
+
+    private fun destroyWebView(tab: TabState) {
+        val wv = tab.webView ?: return
+        tab.webView = null
+        try {
+            wv.stopLoading()
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.setDownloadListener(null)
+            wv.destroy()
+        } catch (_: Exception) {
+        }
+        tab.webViewVersion++
+    }
+
+    private fun sleepTab(tab: TabState) {
+        val wv = tab.webView ?: return
+        val state = Bundle()
+        wv.saveState(state)
+        tab.savedState = state
+        destroyWebView(tab)
+        tab.sleeping = true
+    }
+
+    private fun sleepIdleTabs() {
+        if (!settings.sleepingTabs) return
+        val limit = settings.sleepAfterMinutes * 60_000L
+        val now = System.currentTimeMillis()
+        tabs.filter { it.id != selectedId && it.webView != null && !it.loading && now - it.lastActiveMs > limit }
+            .forEach { sleepTab(it) }
+    }
+
+    fun onTrimMemory() {
+        tabs.filter { it.id != selectedId && it.webView != null && !it.loading }.forEach { sleepTab(it) }
+    }
+
+    fun saveSession() {
+        val normal = tabs.filter { it.mode == TabMode.Normal && it.url.isNotEmpty() }
+        val index = normal.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+        val json = SessionCodec.encode(normal.map { it.url }, normal.map { it.title }, index)
+        com.dmmstudio.dmu.core.AtomicFile.write(container.sessionFile, if (settings.restoreSession) json else "{}")
+        container.history.flush()
+        container.bookmarks.flush()
+    }
+
+    // ---------- navigation ----------
+
+    private fun privacyHeaders(): Map<String, String> =
+        if (settings.sendGpc) mapOf("Sec-GPC" to "1", "DNT" to "1") else emptyMap()
+
+    fun navigate(tab: TabState, input: String) {
+        val url = UrlUtils.fromUserInput(input, settings.searchEngine)
+        if (url.isNotEmpty()) loadInTab(tab, url)
+    }
+
+    fun loadInTab(tab: TabState, url: String) {
+        val wv = tab.webView ?: createWebView(tab) ?: return
+        tab.readerActive = false
+        tab.translated = false
+        tab.translateOfferFrom = null
+        tab.url = url
+        when (val nav = decideNavigation(tab, url, "GET", true)) {
+            Nav.Consumed -> return
+            is Nav.Redirect -> wv.loadUrl(nav.url, privacyHeaders())
+            Nav.Proceed -> wv.loadUrl(url, privacyHeaders())
+        }
+    }
+
+    fun reload(tab: TabState) {
+        val wv = tab.webView
+        if (wv == null) ensureWebView(tab) else if (tab.loading) wv.stopLoading() else wv.reload()
+    }
+
+    fun goBack(tab: TabState): Boolean {
+        val wv = tab.webView ?: return false
+        if (!wv.canGoBack()) return false
+        tab.readerActive = false
+        wv.goBack()
+        return true
+    }
+
+    fun goForward(tab: TabState) {
+        tab.readerActive = false
+        tab.webView?.takeIf { it.canGoForward() }?.goForward()
+    }
+
+    fun openUrl(url: String) {
+        val mode = if (torActive) TabMode.Tor else TabMode.Normal
+        // Reuse an empty start-page tab instead of stacking blank tabs on cold start.
+        val tab = selected?.takeIf { it.isStartPage && it.mode == mode } ?: newTab(mode) ?: return
+        navigate(tab, url)
+    }
+
+    /** One policy check for every main-frame navigation (address bar, links, redirects). */
+    private fun decideNavigation(tab: TabState, url: String, method: String, userInitiated: Boolean): Nav {
+        if (url.startsWith(Pages.ACTION_PREFIX)) {
+            handleAction(tab, url)
+            return Nav.Consumed
+        }
+        if (policyError != null) {
+            showPage(tab, Pages.policyInvalid(policyError.orEmpty()))
+            return Nav.Consumed
+        }
+        if (UrlUtils.isExternalScheme(url)) {
+            if (userInitiated) openExternal(url)
+            return Nav.Consumed
+        }
+        val parsed = ParsedUrl.parse(url) ?: return Nav.Consumed
+        if (parsed.scheme == "data" || !UrlUtils.isMainFrameSchemeAllowed(url)) return Nav.Consumed
+        if (!parsed.isHttp) return Nav.Proceed
+
+        val host = UrlUtils.normalizeHost(parsed.host)
+        if (!policy.isNavigationAllowed(url)) {
+            showPage(tab, Pages.blockedByPolicy(url))
+            return Nav.Consumed
+        }
+        if (filter.isBlocked(host, settings.blockTrackers)) {
+            showPage(tab, Pages.blockedByFilter(url))
+            return Nav.Consumed
+        }
+        val exception = UrlUtils.hostInSet(host, settings.httpsExceptions.toSet()) || host in sessionHttpExceptions
+        if (settings.httpsOnly && parsed.scheme == "http" && method == "GET" &&
+            !UrlUtils.isLocalOrPrivateHost(host) && !exception
+        ) {
+            tab.upgradedHost = host
+            tab.upgradedFromUrl = url
+            return Nav.Redirect(parsed.withScheme("https").toString())
+        }
+        return Nav.Proceed
+    }
+
+    fun onOverrideUrlLoading(
+        tab: TabState, view: WebView, url: String, method: String, hasGesture: Boolean, headers: Map<String, String>,
+    ): Boolean {
+        tab.readerActive = false
+        return when (val nav = decideNavigation(tab, url, method, hasGesture)) {
+            Nav.Consumed -> true
+            is Nav.Redirect -> { view.loadUrl(nav.url, privacyHeaders()); true }
+            Nav.Proceed -> {
+                // Add GPC/DNT to link navigations (subresources get them through the document-start script).
+                if (hasGesture && method == "GET" && settings.sendGpc && headers.keys.none { it.equals("Sec-GPC", true) } &&
+                    ParsedUrl.parse(url)?.isHttp == true
+                ) { view.loadUrl(url, privacyHeaders()); true } else false
+            }
+        }
+    }
+
+    /** Runs on WebView's IO thread. */
+    fun shouldBlockRequest(rawHost: String): Boolean {
+        val host = UrlUtils.normalizeHost(rawHost)
+        return host.isNotEmpty() && filter.isBlocked(host, settings.blockTrackers)
+    }
+
+    private fun showPage(tab: TabState, html: String) {
+        val wv = tab.webView ?: return
+        tab.loading = false
+        wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+    }
+
+    private fun handleAction(tab: TabState, url: String) {
+        when {
+            url == Pages.ACTION_RELOAD -> tab.url.takeIf { it.isNotEmpty() }?.let { loadInTab(tab, it) }
+            url.startsWith(Pages.ACTION_ALLOW_HTTP) -> {
+                val token = url.removePrefix(Pages.ACTION_ALLOW_HTTP)
+                val target = tab.httpFallbackUrl
+                if (token.isNotEmpty() && token == tab.httpFallbackToken && target != null) {
+                    tab.httpFallbackToken = null
+                    ParsedUrl.parse(target)?.let { sessionHttpExceptions += UrlUtils.normalizeHost(it.host) }
+                    loadInTab(tab, target)
+                }
+            }
+        }
+    }
+
+    // ---------- page events ----------
+
+    fun onPageStarted(tab: TabState, view: WebView, url: String) {
+        tab.loading = true
+        tab.progress = 0
+        tab.crashed = false
+        if (ParsedUrl.parse(url)?.isHttp == true) tab.url = url
+        tab.canGoBack = view.canGoBack()
+        tab.canGoForward = view.canGoForward()
+    }
+
+    fun onProgress(tab: TabState, progress: Int) {
+        tab.progress = progress
+        tab.blockedRequests = tab.blockedCounter.get()
+    }
+
+    fun onTitle(tab: TabState, title: String) {
+        if (title.isBlank() || title.startsWith("data:") || title == "about:blank") return
+        tab.title = title
+        if (tab.mode == TabMode.Normal && policy.allowHistory && ParsedUrl.parse(tab.url)?.isHttp == true) {
+            container.history.updateTitle(tab.url, title)
+        }
+    }
+
+    fun onUrlChanged(tab: TabState, view: WebView, url: String) {
+        if (ParsedUrl.parse(url)?.isHttp == true) tab.url = url
+        tab.canGoBack = view.canGoBack()
+        tab.canGoForward = view.canGoForward()
+    }
+
+    fun onPageFinished(tab: TabState, view: WebView, url: String) {
+        tab.loading = false
+        tab.progress = 100
+        tab.blockedRequests = tab.blockedCounter.get()
+        tab.canGoBack = view.canGoBack()
+        tab.canGoForward = view.canGoForward()
+        val current = view.url ?: url
+        if (ParsedUrl.parse(current)?.isHttp != true) return
+        tab.url = current
+        tab.upgradedHost = null
+        if (tab.mode == TabMode.Normal && policy.allowHistory) container.history.upsert(current, tab.title)
+        if (tab.mode != TabMode.Tor && settings.translateOffer && !tab.translated) {
+            view.evaluateJavascript("document.documentElement.lang||''") { raw ->
+                val lang = Json.parseOrNull(raw ?: "null") as? String ?: ""
+                tab.translateOfferFrom = if (Translate.needsTranslation(lang, settings.translateTarget)) lang else null
+            }
+        }
+    }
+
+    fun onMainFrameError(tab: TabState, view: WebView, url: String, code: Int, description: String) {
+        tab.loading = false
+        if (code == android.webkit.WebViewClient.ERROR_FAILED_SSL_HANDSHAKE) {
+            showPage(tab, Pages.insecureConnection(url))
+            return
+        }
+        val host = UrlUtils.normalizeHost(ParsedUrl.parse(url)?.host.orEmpty())
+        val connectionFailure = code == android.webkit.WebViewClient.ERROR_CONNECT || code == android.webkit.WebViewClient.ERROR_TIMEOUT
+        val from = tab.upgradedFromUrl
+        if (connectionFailure && tab.upgradedHost == host && from != null) {
+            val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+            tab.httpFallbackToken = token
+            tab.httpFallbackUrl = from
+            showPage(tab, Pages.httpsOnlyFailed(host, token))
+        } else if (code != android.webkit.WebViewClient.ERROR_UNSUPPORTED_SCHEME) {
+            showPage(tab, Pages.error(description.ifBlank { "Помилка мережі ($code)" }, url))
+        }
+    }
+
+    fun onSslError(tab: TabState, view: WebView, url: String) {
+        tab.loading = false
+        showPage(tab, Pages.insecureConnection(url))
+    }
+
+    fun onRenderProcessGone(tab: TabState) {
+        tab.crashed = true
+        tab.loading = false
+        destroyWebView(tab)
+    }
+
+    // ---------- popups, fullscreen, dialogs, files ----------
+
+    fun onCreateWindow(parent: TabState, userGesture: Boolean, msg: Message): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (!userGesture || now - lastPopupMs < 1_000) return false
+        lastPopupMs = now
+        val tab = newTab(parent.mode) ?: return false
+        val wv = createWebView(tab) ?: return false
+        (msg.obj as WebView.WebViewTransport).webView = wv
+        msg.sendToTarget()
+        return true
+    }
+
+    fun onCloseWindow(window: WebView) {
+        tabs.firstOrNull { it.webView === window }?.let { closeTab(it) }
+    }
+
+    fun enterFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
+        customViewCallback?.onCustomViewHidden()
+        customView = view
+        customViewCallback = callback
+    }
+
+    fun exitFullscreen() {
+        customView = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+    }
+
+    fun showJsDialog(kind: JsDialogRequest.Kind, url: String, message: String, default: String, result: JsResult, prompt: JsPromptResult?): Boolean {
+        jsDialog?.cancel?.invoke()
+        val origin = PermissionRules.originOf(url) ?: url
+        jsDialog = JsDialogRequest(
+            kind, origin, message, default,
+            confirm = { text -> jsDialog = null; if (prompt != null) prompt.confirm(text ?: "") else result.confirm() },
+            cancel = { jsDialog = null; result.cancel() },
+        )
+        return true
+    }
+
+    fun onFileChooser(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+        fileCallback?.onReceiveValue(null)
+        fileCallback = callback
+        val launcher = launchFileChooser
+        if (launcher == null) {
+            fileCallback = null
+            callback.onReceiveValue(null)
+            return false
+        }
+        return try {
+            launcher(params.createIntent())
+            true
+        } catch (_: ActivityNotFoundException) {
+            fileCallback = null
+            callback.onReceiveValue(null)
+            false
+        }
+    }
+
+    fun onFileChooserResult(resultCode: Int, data: Intent?) {
+        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+        fileCallback = null
+    }
+
+    // ---------- site permissions ----------
+
+    fun onWebPermission(tab: TabState, request: PermissionRequest) {
+        val origin = PermissionRules.originOf(request.origin.toString())
+        val pairs = request.resources.mapNotNull { r ->
+            when (r) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> r to SitePermission.Camera
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> r to SitePermission.Microphone
+                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> r to SitePermission.ProtectedMedia
+                else -> null
+            }
+        }
+        if (origin == null || pairs.isEmpty() || tab.mode == TabMode.Tor) {
+            request.deny()
+            return
+        }
+        decide(tab, origin, pairs.map { it.second }) { allow ->
+            if (!allow) request.deny()
+            else ensureRuntime(pairs.map { it.second }) { ok ->
+                if (ok) request.grant(pairs.map { it.first }.toTypedArray()) else request.deny()
+            }
+        }
+    }
+
+    fun onGeolocation(tab: TabState, origin: String, callback: GeolocationPermissions.Callback) {
+        val normalized = PermissionRules.originOf(origin)
+        if (normalized == null || tab.mode == TabMode.Tor) {
+            callback.invoke(origin, false, false)
+            return
+        }
+        decide(tab, normalized, listOf(SitePermission.Location)) { allow ->
+            if (!allow) callback.invoke(origin, false, false)
+            else ensureRuntime(listOf(SitePermission.Location)) { ok -> callback.invoke(origin, ok, false) }
+        }
+    }
+
+    private fun decide(tab: TabState, origin: String, perms: List<SitePermission>, done: (Boolean) -> Unit) {
+        val remembered = perms.map { container.permissions.get(origin, it.key) }
+        if (remembered.any { it == false }) return done(false)
+        if (remembered.all { it == true }) return done(true)
+        val canRemember = tab.mode == TabMode.Normal
+        val prompt = PermissionPrompt(origin, perms, canRemember) { allow, remember ->
+            if (remember && canRemember) perms.forEach { container.permissions.set(origin, it.key, allow) }
+            nextPrompt()
+            done(allow)
+        }
+        promptQueue.addLast(prompt)
+        if (permissionPrompt == null) nextPrompt()
+    }
+
+    private fun nextPrompt() {
+        permissionPrompt = promptQueue.removeFirstOrNull()
+    }
+
+    private fun ensureRuntime(perms: List<SitePermission>, done: (Boolean) -> Unit) {
+        val needed = perms.flatMap { it.androidPermissions }.distinct()
+        if (needed.isEmpty()) return done(true)
+        fun granted(p: String) = ContextCompat.checkSelfPermission(app, p) == PackageManager.PERMISSION_GRANTED
+        val ok = perms.all { sp -> sp.androidPermissions.isEmpty() || sp.androidPermissions.any(::granted) }
+        if (ok) return done(true)
+        val requester = requestRuntimePermissions ?: return done(false)
+        requester(needed.toTypedArray()) { done(perms.all { sp -> sp.androidPermissions.isEmpty() || sp.androidPermissions.any(::granted) }) }
+    }
+
+    // ---------- downloads ----------
+
+    fun onDownload(tab: TabState, url: String, userAgent: String, contentDisposition: String?, mime: String?) {
+        if (!policy.allowDownloads) return toast("Завантаження заборонено політикою")
+        if (tab.mode == TabMode.Tor) return toast("У Tor-вкладці завантаження вимкнено: системний менеджер обходить Tor")
+        if (ParsedUrl.parse(url)?.isHttp != true) return toast("Цей тип посилання не можна завантажити")
+        val name = FileUtils.sanitizeFileName(URLUtil.guessFileName(url, contentDisposition, mime))
+        val request = DownloadRequest(url, name, mime ?: "application/octet-stream", userAgent, tab.mode, FileUtils.isDangerousFileName(name))
+        if (request.dangerous) downloadRequest = request else startDownload(tab, request)
+    }
+
+    fun startDownload(tab: TabState?, request: DownloadRequest) {
+        downloadRequest = null
+        try {
+            val cookies = tab?.webView?.let { WebConfig.cookiesFor(it, request.mode, request.url) }
+            val dm = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val r = DownloadManager.Request(Uri.parse(request.url))
+                .setMimeType(request.mimeType)
+                .addRequestHeader("User-Agent", request.userAgent)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, request.fileName)
+            if (!cookies.isNullOrEmpty()) r.addRequestHeader("Cookie", cookies)
+            dm.enqueue(r)
+            toast("Завантаження: ${request.fileName}")
+        } catch (e: Exception) {
+            toast("Не вдалося почати завантаження")
+        }
+    }
+
+    fun confirmDownload() { downloadRequest?.let { startDownload(selected, it) } }
+
+    fun openDownloads() {
+        launchExternal(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    // ---------- long-press menu ----------
+
+    private fun onLongPress(tab: TabState, wv: WebView): Boolean {
+        val hit = wv.hitTestResult
+        val extra = hit.extra?.takeIf { ParsedUrl.parse(it)?.isHttp == true } ?: return false
+        linkMenu = when (hit.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> LinkMenu(extra, null, tab.mode)
+            WebView.HitTestResult.IMAGE_TYPE -> LinkMenu(null, extra, tab.mode)
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> LinkMenu(null, extra, tab.mode)
+            else -> return false
+        }
+        return true
+    }
+
+    fun openLinkInNewTab(menu: LinkMenu, background: Boolean) {
+        val tab = newTab(menu.mode, select = !background) ?: return
+        menu.url?.let { navigate(tab, it) }
+    }
+
+    // ---------- reader / translate / find / print / share ----------
+
+    private fun asset(path: String): String = assetCache.getOrPut(path) {
+        app.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    private fun isDark(): Boolean = when (settings.themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    fun toggleReader(tab: TabState) {
+        val wv = tab.webView ?: return
+        if (tab.readerActive) {
+            tab.readerActive = false
+            loadInTab(tab, tab.url)
+            return
+        }
+        val script = Translate.fillScript(asset("js/reader_extract.js"), mapOf("MAX_BLOCKS" to Reader.MAX_BLOCKS, "MAX_CHARS" to Reader.MAX_CHARS))
+        wv.evaluateJavascript(script) { raw ->
+            val json = Json.parseOrNull(raw ?: "null") as? String
+            when (val parsed = if (json == null) Reader.ParseResult.NotArticle("Не вдалося прочитати сторінку") else Reader.parseArticle(json)) {
+                is Reader.ParseResult.NotArticle -> toast(parsed.message)
+                is Reader.ParseResult.Ok -> {
+                    val html = Reader.renderHtml(asset("reader.html"), parsed.article, tab.url, isDark(), settings.accentColor)
+                    wv.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", tab.url)
+                    tab.readerActive = true
+                }
+            }
+        }
+    }
+
+    fun translatePage(tab: TabState) {
+        val wv = tab.webView ?: return
+        if (tab.translateBusy) return
+        tab.translateBusy = true
+        val script = Translate.fillScript(asset("js/translate_collect.js"), mapOf("MAX_PAGE_CHARS" to Translate.MAX_PAGE_CHARS))
+        wv.evaluateJavascript(script) { raw ->
+            val obj = (Json.parseOrNull(raw ?: "null") as? String)?.let(Json::parseOrNull).asObject()
+            val texts = obj?.get("texts").asList().orEmpty().map { it.asString() }
+            val title = obj?.get("title").asString()
+            if (texts.isEmpty()) {
+                tab.translateBusy = false
+                toast("Немає тексту для перекладу")
+                return@evaluateJavascript
+            }
+            val proxy = if (tab.mode == TabMode.Tor) UrlUtils.parseHostPort(settings.torSocks)?.let { Translator.socksProxy(it.first, it.second) } else null
+            viewModelScope.launch {
+                val result = Translator.translateAll(texts + title, settings.translateTarget, proxy)
+                tab.translateBusy = false
+                if (result == null || tab.webView !== wv) {
+                    toast("Сервіс перекладу недоступний")
+                    return@launch
+                }
+                val apply = Translate.fillScript(
+                    asset("js/translate_apply.js"),
+                    mapOf("TRANSLATIONS" to result.dropLast(1), "TITLE" to result.last()),
+                )
+                wv.evaluateJavascript(apply, null)
+                tab.translated = true
+                tab.translateOfferFrom = null
+            }
+        }
+    }
+
+    fun showOriginal(tab: TabState) {
+        tab.webView?.evaluateJavascript(asset("js/translate_restore.js"), null)
+        tab.translated = false
+    }
+
+    fun findInPage(text: String) {
+        val wv = selected?.webView ?: return
+        if (text.isEmpty()) { wv.clearMatches(); findOrdinal = 0; findCount = 0 } else wv.findAllAsync(text)
+    }
+
+    fun findNext(forward: Boolean) { selected?.webView?.findNext(forward) }
+
+    fun closeFind() {
+        findVisible = false
+        selected?.webView?.clearMatches()
+    }
+
+    fun print(tab: TabState) {
+        val a = activity ?: return
+        val wv = tab.webView ?: return
+        val name = tab.title.ifBlank { "DMU" }
+        (a.getSystemService(Context.PRINT_SERVICE) as PrintManager)
+            .print(name, wv.createPrintDocumentAdapter(name), PrintAttributes.Builder().build())
+    }
+
+    fun share(tab: TabState) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url)
+        launchExternal(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun toggleDesktop(tab: TabState) {
+        tab.desktopSite = !tab.desktopSite
+        tab.webView?.let { WebConfig.setDesktopSite(it, tab.desktopSite) }
+    }
+
+    fun toggleBookmark(tab: TabState) {
+        val url = tab.url
+        if (ParsedUrl.parse(url)?.isHttp != true) return
+        if (container.bookmarks.contains(url)) container.bookmarks.remove(url) else container.bookmarks.upsert(url, tab.title)
+    }
+
+    fun isBookmarked(url: String): Boolean = container.bookmarks.items.value.any { it.url == url }
+
+    fun openExternal(url: String) {
+        launchExternal(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun launchExternal(intent: Intent) {
+        try {
+            (activity ?: app).startActivity(intent)
+        } catch (_: Exception) {
+            toast("Немає застосунку для цієї дії")
+        }
+    }
+
+    fun toast(text: String) { message = text }
+
+    // ---------- Tor session (Orbot / Tor SOCKS5) ----------
+
+    fun startTorSession() {
+        if (torBusy || torActive) return
+        if (!policy.allowTor) return toast("Tor заборонено політикою")
+        if (!WebConfig.isMultiProfileSupported() || !WebConfig.isProxyOverrideSupported()) {
+            return toast("Tor-режим потребує новішого Android System WebView / Chrome")
+        }
+        val endpoint = UrlUtils.parseHostPort(settings.torSocks) ?: return toast("Некоректна адреса SOCKS у налаштуваннях")
+        torBusy = true
+        overlay = Overlay.None
+        viewModelScope.launch {
+            val reachable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try { Socket().use { it.connect(InetSocketAddress(endpoint.first, endpoint.second), 2_000); true } } catch (_: Exception) { false }
+            }
+            if (!reachable) {
+                torBusy = false
+                torHelp = true
+                return@launch
+            }
+            tabs.filter { it.mode != TabMode.Tor }.forEach { sleepTab(it) }
+            if (!WebConfig.enableProxy(app, endpoint.first, endpoint.second)) {
+                torBusy = false
+                return@launch toast("Не вдалося увімкнути проксі: Tor-режим скасовано")
+            }
+            torActive = true
+            torBusy = false
+            newTab(TabMode.Tor)
+        }
+    }
+
+    /** Closes every Tor tab, wipes the profile, then removes the proxy (never the other way round). */
+    suspend fun endTorSession(thenSelect: TabState?) {
+        if (!torActive) return
+        tabs.filter { it.mode == TabMode.Tor }.toList().forEach { destroyWebView(it); tabs.remove(it) }
+        WebConfig.wipeProfile(TabMode.Tor)
+        WebConfig.disableProxy(app)
+        torActive = false
+        val target = thenSelect ?: tabs.firstOrNull() ?: newTab(TabMode.Normal)
+        target?.let { selectTab(it) }
+    }
+
+    fun confirmEndTor() {
+        val target = pendingSelectAfterTorEnd
+        pendingSelectAfterTorEnd = null
+        viewModelScope.launch { endTorSession(target) }
+    }
+
+    fun openOrbot() {
+        val pm = app.packageManager
+        val launch = pm.getLaunchIntentForPackage("org.torproject.android")
+        launchExternal(
+            (launch ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=org.torproject.android")))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        torHelp = false
+    }
+
+    // ---------- data clearing ----------
+
+    fun clearSiteData() {
+        CookieManager.getInstance().removeAllCookies(null)
+        CookieManager.getInstance().flush()
+        WebStorage.getInstance().deleteAllData()
+        tabs.forEach { it.webView?.clearCache(true) }
+        toast("Cookie, кеш і дані сайтів очищено")
+    }
+
+    fun clearHistory() {
+        container.history.clear()
+        toast("Історію очищено")
+    }
+
+    /** Called when the activity finishes for good and the policy/user asked to clear data on exit. */
+    fun onExit() {
+        saveSession()
+        if (settings.clearDataOnExit) {
+            clearSiteData()
+            container.history.clear()
+            container.history.flush()
+        }
+    }
+
+    override fun onCleared() {
+        tabs.toList().forEach { destroyWebView(it) }
+        super.onCleared()
+    }
+}
+
+private object AtomicFileRead {
+    fun text(file: java.io.File): String? = com.dmmstudio.dmu.core.AtomicFile.read(file)
+}

@@ -1,0 +1,1080 @@
+#include "core/app_info.h"
+#include "core/file_utils.h"
+#include "core/instance_channel.h"
+#include "core/reader.h"
+#include "core/translate.h"
+#include "data/permission_store.h"
+#include "data/time_range.h"
+#include "extensions/extension.h"
+#include "extensions/extension_store.h"
+#include "core/launch_options.h"
+#include "core/policy.h"
+#include "core/settings.h"
+#include "core/url_utils.h"
+#include "data/url_record_store.h"
+#include "data/zoom_store.h"
+#include "net/filter_interceptor.h"
+#include "net/text_translator.h"
+#include "net/tor_manager.h"
+#include "ui/start_page.h"
+
+#include <QFile>
+#include <QNetworkAccessManager>
+#include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTest>
+#include <atomic>
+#include <thread>
+
+using namespace dmu;
+
+
+// Stands in for translate.googleapis.com: answers with the lines upper-cased.
+struct MockTranslateServer {
+    enum Mode { Normal, MergeLines, TooManyRequests };
+    QTcpServer server;
+    Mode mode{Normal};
+    int requests{0};
+
+    MockTranslateServer()
+    {
+        server.listen(QHostAddress::LocalHost);
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { handle(socket); });
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+    }
+    QUrl endpoint() const { return QUrl(QString("http://127.0.0.1:%1/translate_a/single?tl=uk").arg(server.serverPort())); }
+
+    void handle(QTcpSocket *socket)
+    {
+        QByteArray data = socket->property("buffer").toByteArray() + socket->readAll();
+        socket->setProperty("buffer", data);
+        const qsizetype headerEnd = data.indexOf("\r\n\r\n");
+        if (headerEnd < 0) return;
+        const qsizetype lengthAt = data.toLower().indexOf("content-length:");
+        const int length = lengthAt < 0 ? 0 : data.mid(lengthAt + 15, data.indexOf("\r\n", lengthAt) - lengthAt - 15).trimmed().toInt();
+        if (data.size() < headerEnd + 4 + length) return;
+        socket->setProperty("buffer", QByteArray());
+        ++requests;
+
+        if (mode == TooManyRequests) {
+            socket->write("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+            return;
+        }
+        const QByteArray body = data.mid(headerEnd + 4);
+        const QString text = QUrl::fromPercentEncoding(body.mid(2));  // strip "q="
+        const QStringList lines = text.split('\n');
+        QString segments;
+        if (mode == MergeLines && lines.size() > 1) {  // a "translator" that glues the lines together
+            segments = "[\"" + lines.join(' ').toUpper() + "\",\"x\"]";
+        } else {
+            QStringList parts;
+            for (int i = 0; i < lines.size(); ++i) {
+                parts << "[\"" + lines.at(i).toUpper() + (i + 1 < lines.size() ? "\\n" : "") + "\",\"x\"]";
+            }
+            segments = parts.join(',');
+        }
+        const QByteArray json = ("[[" + segments + "],null,\"en\"]").toUtf8();
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                      + QByteArray::number(json.size()) + "\r\n\r\n" + json);
+        socket->disconnectFromHost();
+    }
+};
+
+class DmuTests : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    // ---- launch options
+    void profileNameValidation()
+    {
+        QVERIFY(isValidProfileName("work_1-a"));
+        QVERIFY(!isValidProfileName("../evil"));
+        QVERIFY(!isValidProfileName(""));
+        QVERIFY(!isValidProfileName(QString(33, 'a')));
+    }
+    void endpointValidation()
+    {
+        QVERIFY(isValidSocksEndpoint("127.0.0.1:9050"));
+        QVERIFY(isValidSocksEndpoint("[::1]:9150"));
+        QVERIFY(!isValidSocksEndpoint("127.0.0.1:9050 --no-sandbox"));
+        QVERIFY(!isValidSocksEndpoint("host:70000"));
+        QVERIFY(!isValidSocksEndpoint("host"));
+    }
+    void parseRejectsInjection()
+    {
+        const auto o = parseLaunchOptions({"--tor", "--tor-socks=1.2.3.4:1 --x", "--profile=../a"});
+        QVERIFY(o.tor);
+        QCOMPARE(o.socksEndpoint, QString("127.0.0.1:9050"));
+        QCOMPARE(o.profile, QString("default"));
+        QCOMPARE(o.warnings.size(), 2);
+    }
+    void torFlagsKeepRuleAsSingleToken()
+    {
+        LaunchOptions o;
+        o.tor = true;
+        const QStringList flags = buildChromiumFlags(o);
+        QVERIFY(flags.contains("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost"));
+        QVERIFY(flags.contains("--proxy-server=socks5://127.0.0.1:9050"));
+        QVERIFY(!buildChromiumFlags(LaunchOptions{}).join(' ').contains("proxy-server"));
+    }
+
+    // ---- urls
+    void userInput_data()
+    {
+        QTest::addColumn<QString>("input");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("domain") << "example.com" << "http://example.com";
+        QTest::newRow("https") << "https://example.com/a?b=1" << "https://example.com/a?b=1";
+        QTest::newRow("localhost") << "localhost:3000" << "http://localhost:3000";
+        QTest::newRow("ip") << "192.168.0.1" << "http://192.168.0.1";
+        QTest::newRow("word->search") << "hello" << "https://www.google.com.ua/search?q=hello";
+        QTest::newRow("spaces->search") << "a b" << "https://www.google.com.ua/search?q=a%20b";
+        QTest::newRow("javascript") << "javascript:alert(1)"
+                                    << "https://www.google.com.ua/search?q=javascript%3Aalert%281%29";
+        QTest::newRow("file") << "file:///etc/passwd"
+                              << "https://www.google.com.ua/search?q=file%3A%2F%2F%2Fetc%2Fpasswd";
+        QTest::newRow("data") << "data:text/html,x"
+                              << "https://www.google.com.ua/search?q=data%3Atext%2Fhtml%2Cx";
+        QTest::newRow("shortcut-yt") << "yt: котики"
+                                     << "https://www.youtube.com/results?search_query=%D0%BA%D0%BE%D1%82%D0%B8%D0%BA%D0%B8";
+        QTest::newRow("shortcut-ddg") << "ddg:hello world"
+                                      << "https://duckduckgo.com/?q=hello%20world";
+        QTest::newRow("unknown-shortcut") << "zz: a" << "https://www.google.com.ua/search?q=zz%3A%20a";
+        QTest::newRow("not-a-shortcut-url") << "g://x" << "https://www.google.com.ua/search?q=g%3A%2F%2Fx";
+    }
+    void userInput()
+    {
+        QFETCH(QString, input);
+        QFETCH(QString, expected);
+        QCOMPARE(url::fromUserInput(input, {}).toString(QUrl::FullyEncoded), expected);
+    }
+    void searchTemplateValidation()
+    {
+        QVERIFY(url::isValidSearchTemplate("https://x.com/?q={query}"));
+        QVERIFY(!url::isValidSearchTemplate("http://x.com/?q={query}"));
+        QVERIFY(!url::isValidSearchTemplate("https://x.com/"));
+        QVERIFY(!url::isValidSearchTemplate("https://x.com/?q={query}{query}"));
+    }
+    void schemes()
+    {
+        QVERIFY(url::isMainFrameSchemeAllowed(QUrl("https://a.b")));
+        QVERIFY(!url::isMainFrameSchemeAllowed(QUrl("file:///x")));
+        QVERIFY(!url::isMainFrameSchemeAllowed(QUrl("ftp://a.b")));
+        QVERIFY(url::isExternalScheme(QUrl("mailto:a@b.c")));
+    }
+    void hostSuffixMatching()
+    {
+        const QSet<QString> set{"example.com"};
+        QVERIFY(url::hostInSet("a.b.example.com", set));
+        QVERIFY(url::hostInSet("example.com", set));
+        QVERIFY(!url::hostInSet("notexample.com", set));
+    }
+    void idnShownAsPunycode()
+    {
+        const QUrl u(QString::fromUtf8("https://аррӏе.com/"));
+        QVERIFY(url::displayText(u).contains("xn--"));
+        QCOMPARE(url::displayText(QUrl("https://example.com/")), QString("https://example.com/"));
+    }
+    void securityLevels()
+    {
+        using L = url::SecurityLevel;
+        QCOMPARE(url::securityLevel(QUrl("https://example.com")), L::Secure);
+        QCOMPARE(url::securityLevel(QUrl("http://example.com")), L::NotSecure);
+        QCOMPARE(url::securityLevel(QUrl("http://localhost:3000")), L::Local);
+        QCOMPARE(url::securityLevel(QUrl("http://192.168.1.5/")), L::Local);
+        QCOMPARE(url::securityLevel(QUrl("about:blank")), L::Internal);
+    }
+    void localHostsNotUpgraded()
+    {
+        QVERIFY(url::isLocalOrPrivateHost("intranet"));
+        QVERIFY(url::isLocalOrPrivateHost("127.0.0.1"));
+        QVERIFY(url::isLocalOrPrivateHost("printer.local"));
+        QVERIFY(!url::isLocalOrPrivateHost("example.com"));
+    }
+
+    // ---- files
+    void sanitizeNames()
+    {
+        QCOMPARE(sanitizeFileName("../../evil.exe"), QString("evil.exe"));
+        QCOMPARE(sanitizeFileName("C:\\x\\a:b?.txt"), QString("a_b_.txt"));
+        QCOMPARE(sanitizeFileName(""), QString("download"));
+        QCOMPARE(sanitizeFileName("CON.txt"), QString("_CON.txt"));
+        QVERIFY(sanitizeFileName(QString(500, 'a') + ".pdf").size() <= 200);
+        QVERIFY(isDangerousFileName("setup.EXE"));
+        QVERIFY(!isDangerousFileName("photo.png"));
+    }
+    void uniquePath()
+    {
+        QTemporaryDir dir;
+        QFile(dir.filePath("a.txt")).open(QIODevice::WriteOnly);
+        QCOMPARE(QFileInfo(uniqueFilePath(dir.path(), "a.txt")).fileName(), QString("a (1).txt"));
+        QCOMPARE(QFileInfo(uniqueFilePath(dir.path(), "b.txt")).fileName(), QString("b.txt"));
+    }
+
+    // ---- policy
+    void policyParsing()
+    {
+        QString error;
+        const auto p = parsePolicy("{\"homepage\":\"https://intra.corp\",\"httpsOnly\":true, \"allowTor\":false,\"blockedDomains\":[\"Facebook.com\"],\"allowOnlyDomains\":[\"corp.com\"]}", &error);
+        QVERIFY2(p.has_value(), qPrintable(error));
+        QVERIFY(!p->allowTor);
+        QVERIFY(p->httpsOnly.value());
+        QVERIFY(!isNavigationAllowed(*p, QUrl("https://www.facebook.com")));
+        QVERIFY(isNavigationAllowed(*p, QUrl("https://a.corp.com")));
+        QVERIFY(!isNavigationAllowed(*p, QUrl("https://other.org")));
+    }
+    void policyRejectsBadInput()
+    {
+        QString error;
+        QVERIFY(!parsePolicy("{not json", &error));
+        QVERIFY(!parsePolicy("{\"allowTor\":\"no\"}", &error));
+        QVERIFY(!parsePolicy("{\"homepage\":\"javascript:alert(1)\"}", &error));
+        QVERIFY(!parsePolicy("{\"searchEngine\":\"http://x/{query}\"}", &error));
+    }
+    void policyOverridesSettings()
+    {
+        Policy p;
+        p.httpsOnly = true;
+        p.homepage = "https://corp";
+        Settings s;
+        s.httpsOnly = false;
+        s.httpsExceptions = {"a.com"};
+        const Settings e = applyPolicy(s, p);
+        QVERIFY(e.httpsOnly);
+        QVERIFY(e.httpsExceptions.isEmpty());
+        QCOMPARE(e.homepage, QString("https://corp"));
+        const Settings back = withoutPolicyFields(e, s, p);
+        QVERIFY(!back.httpsOnly);
+    }
+    void missingPolicyIsPermissive()
+    {
+        const auto r = loadPolicy("/nonexistent/policy.json");
+        QVERIFY(!r.fileFound);
+        QVERIFY(r.error.isEmpty());
+        QVERIFY(r.policy.allowTor);
+    }
+    void settingsRoundTrip()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("s.ini");
+        Settings s;
+        s.homepage = "https://a.com";
+        s.httpsOnly = false;
+        s.httpsExceptions = {"Intranet.Corp"};
+        QVERIFY(saveSettings(path, s));
+        const Settings l = loadSettings(path);
+        QCOMPARE(l.homepage, s.homepage);
+        QVERIFY(!l.httpsOnly);
+        QCOMPARE(l.httpsExceptions, QStringList{"intranet.corp"});
+    }
+
+    // ---- filter
+    void hostLineParsing()
+    {
+        using F = FilterInterceptor;
+        QCOMPARE(F::parseHostLine("0.0.0.0 ads.example.com tracker.example.org # c"),
+                 (QStringList{"ads.example.com", "tracker.example.org"}));
+        QCOMPARE(F::parseHostLine("*.Example.com"), QStringList{"example.com"});
+        QCOMPARE(F::parseHostLine(QString::fromUtf8("пошта.укр")), QStringList{"xn--80a1acn3a.xn--j1amh"});
+        QVERIFY(F::parseHostLine("# only comment").isEmpty());
+        QVERIFY(F::parseHostLine("not a host!").isEmpty());
+        QVERIFY(F::parseHostLine("127.0.0.1 localhost").isEmpty());
+
+        // Adblock-style whole-domain rules
+        QCOMPARE(F::parseHostLine("||ads.example.com^"), QStringList{"ads.example.com"});
+        QCOMPARE(F::parseHostLine("||Tracker.Example.org^$third-party"), QStringList{"tracker.example.org"});
+        QVERIFY(F::parseHostLine("||example.com/banner/ad.js").isEmpty());     // path rule
+        QVERIFY(F::parseHostLine("||example.com^$script").isEmpty());          // partial rule
+        QVERIFY(F::parseHostLine("||example.com^$domain=other.com").isEmpty());
+        QVERIFY(F::parseHostLine("@@||example.com^").isEmpty());               // exception
+        QVERIFY(F::parseHostLine("||example.com##.banner").isEmpty());         // cosmetic
+        QVERIFY(F::parseHostLine("! Title: EasyList").isEmpty());
+        QVERIFY(F::parseHostLine("[Adblock Plus 2.0]").isEmpty());
+        QVERIFY(F::parseHostLine("||*.example.com^").isEmpty());
+    }
+    void defaultBlockListCoversKnownTrackers()
+    {
+        const QSet<QString> hosts = FilterInterceptor::defaultHosts();
+        QVERIFY(hosts.size() > 60);
+        for (const QString &host : hosts) {
+            QVERIFY2(host == host.toLower() && !host.contains(' ') && host.contains('.'), qPrintable(host));
+        }
+        QVERIFY(hosts.contains("doubleclick.net"));
+        QVERIFY(hosts.contains("mc.yandex.ru"));
+        QVERIFY(!hosts.contains("google.com"));       // never block the sites themselves
+        QVERIFY(!hosts.contains("translate.googleapis.com"));
+    }
+    void filterImportMergeAndReplace()
+    {
+        QTemporaryDir dir;
+        QFile a(dir.filePath("a.txt"));
+        QVERIFY(a.open(QIODevice::WriteOnly));
+        a.write("one.example\n");
+        a.write("a.one.test\n");
+        a.close();
+        QFile b(dir.filePath("b.txt"));
+        QVERIFY(b.open(QIODevice::WriteOnly));
+        b.write("b.two.test\n");
+        b.close();
+
+        FilterInterceptor f(dir.filePath("hosts.txt"), {"p.policy.test"});
+        const int base = f.blockedHostCount();
+        QString err;
+        QVERIFY2(f.importList(dir.filePath("a.txt"), FilterInterceptor::ImportMode::Merge, &err), qPrintable(err));
+        QCOMPARE(f.blockedHostCount(), base + 2);
+        QVERIFY(f.importList(dir.filePath("b.txt"), FilterInterceptor::ImportMode::Merge, &err));
+        QCOMPARE(f.blockedHostCount(), base + 3);
+        QVERIFY(f.importList(dir.filePath("b.txt"), FilterInterceptor::ImportMode::Replace, &err));
+        QCOMPARE(f.blockedHostCount(), base + 1);
+
+        FilterInterceptor reloaded(dir.filePath("hosts.txt"), {"p.policy.test"});
+        QCOMPARE(reloaded.blockedHostCount(), base + 1);
+    }
+    void filterRejectsOversize()
+    {
+        QTemporaryDir dir;
+        QFile big(dir.filePath("big.txt"));
+        QVERIFY(big.open(QIODevice::WriteOnly));
+        big.write(QByteArray(3 * 1024 * 1024, 'a'));
+        big.close();
+        FilterInterceptor f(dir.filePath("hosts.txt"), {});
+        QString err;
+        QVERIFY(!f.importList(dir.filePath("big.txt"), FilterInterceptor::ImportMode::Merge, &err));
+        QVERIFY(!err.isEmpty());
+    }
+
+    // ---- record store
+    void recordStore()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("h.json");
+        {
+            UrlRecordStore s(path, 3);
+            s.upsert(QUrl("https://a.com"), "A");
+            s.upsert(QUrl("https://b.com"), "B");
+            s.upsert(QUrl("https://a.com"), "");  // keeps title, moves to front
+            QCOMPARE(s.records().first().title, QString("A"));
+            s.upsert(QUrl("https://c.com"), "C");
+            s.upsert(QUrl("https://d.com"), "D");  // evicts oldest
+            QCOMPARE(s.records().size(), 3);
+            QVERIFY(!s.contains(QUrl("https://b.com")));
+            QCOMPARE(s.search("d.com").size(), 1);
+        }
+        UrlRecordStore reloaded(path, 3);
+        QCOMPARE(reloaded.records().size(), 3);
+        reloaded.remove(QUrl("https://d.com"));
+        QCOMPARE(reloaded.records().size(), 2);
+    }
+    void memoryOnlyStoreWritesNothing()
+    {
+        QTemporaryDir dir;
+        {
+            UrlRecordStore s(QString(), 5);
+            s.upsert(QUrl("https://a.com"), "A");
+        }
+        QVERIFY(QDir(dir.path()).isEmpty());
+    }
+
+    // ---- start page
+    void startPageEscapesAndForm()
+    {
+        StartPageModel m;
+        m.searchTemplate = "https://x.com/s?lang=uk&q={query}";
+        m.shortcuts.append({"<script>alert(1)</script>", QUrl("https://a.com/")});
+        const QString html = buildStartPageHtml(m);
+        QVERIFY(!html.contains("<script>"));
+        QVERIFY(html.contains("name=\"q\""));
+        QVERIFY(html.contains("name=\"lang\" value=\"uk\""));
+        QVERIFY(html.contains("Content-Security-Policy"));
+    }
+    // ---- author / branding
+    void authorInfoPresent()
+    {
+        QVERIFY(authorLine().contains(QStringLiteral("Мартинів Д.")));
+        QVERIFY(authorLine().contains(QStringLiteral("DMM_Studio Pro")));
+        QVERIFY(authorLine().contains(QStringLiteral("Львів")));
+        QVERIFY(authorLine().contains(QStringLiteral("2026")));
+        QVERIFY(copyrightLine().startsWith(QStringLiteral("©")));
+    }
+
+    // ---- endpoint helpers
+    void splitEndpoint()
+    {
+        QString host;
+        quint16 port = 0;
+        QVERIFY(splitSocksEndpoint("127.0.0.1:9050", &host, &port));
+        QCOMPARE(host, QString("127.0.0.1"));
+        QCOMPARE(port, quint16(9050));
+        QVERIFY(splitSocksEndpoint("[::1]:9150", &host, &port));
+        QCOMPARE(host, QString("::1"));
+        QCOMPARE(port, quint16(9150));
+        QVERIFY(!splitSocksEndpoint("bad endpoint", &host, &port));
+        QVERIFY(isLoopbackHost("localhost"));
+        QVERIFY(isLoopbackHost("::1"));
+        QVERIFY(!isLoopbackHost("10.0.0.5"));
+    }
+
+    // ---- instance channel
+    void instanceMessageRoundTrip()
+    {
+        const QList<QUrl> in{QUrl("https://example.com/a?b=1"), QUrl("http://example.org")};
+        QCOMPARE(InstanceChannel::decode(InstanceChannel::encode(in)), in);
+    }
+    void instanceDecodeRejectsUnsafe()
+    {
+        const QByteArray message =
+            R"json({"urls":["javascript:alert(1)","file:///etc/passwd","https://ok.example","data:text/html,x",42]})json";
+        const QList<QUrl> out = InstanceChannel::decode(message);
+        QCOMPARE(out.size(), qsizetype(1));
+        QCOMPARE(out.first(), QUrl("https://ok.example"));
+        QVERIFY(InstanceChannel::decode("not json").isEmpty());
+        QVERIFY(InstanceChannel::decode(QByteArray(InstanceChannel::MaximumMessageBytes + 1, 'x')).isEmpty());
+    }
+    void instanceDecodeLimitsCount()
+    {
+        QList<QUrl> many;
+        for (int i = 0; i < 100; ++i) many.append(QUrl(QString("https://h%1.example").arg(i)));
+        QCOMPARE(InstanceChannel::decode(InstanceChannel::encode(many)).size(),
+                 qsizetype(InstanceChannel::MaximumUrls));
+    }
+    void instanceForwardDelivers()
+    {
+        const QString profile = QString("test%1").arg(QCoreApplication::applicationPid());
+        InstanceChannel channel;
+        QVERIFY(channel.listen(profile));
+        QSignalSpy spy(&channel, &InstanceChannel::urlsReceived);
+
+        bool delivered = false;
+        std::atomic<bool> finished{false};
+        std::thread sender([&] {
+            delivered = InstanceChannel::forward(profile, {QUrl("https://example.com")}, 3000);
+            finished = true;
+        });
+        QVERIFY(spy.wait(4000));
+        // Keep the event loop running so the acknowledgement is flushed.
+        QTRY_VERIFY_WITH_TIMEOUT(finished.load(), 4000);
+        sender.join();
+        QVERIFY(delivered);
+        QCOMPARE(spy.first().first().value<QList<QUrl>>(), QList<QUrl>{QUrl("https://example.com")});
+    }
+    void instanceForwardFailsWithoutServer()
+    {
+        QVERIFY(!InstanceChannel::forward("nobody-listens-here", {}, 200));
+    }
+
+    // ---- tor manager
+    void torBootstrapParsing()
+    {
+        QCOMPARE(TorManager::parseBootstrapPercent("Nov 08 [notice] Bootstrapped 45% (loading_status): x"), 45);
+        QCOMPARE(TorManager::parseBootstrapPercent("Bootstrapped 100% (done): Done"), 100);
+        QCOMPARE(TorManager::parseBootstrapPercent("something else"), -1);
+    }
+    void torrcContents()
+    {
+        const QString torrc = QString::fromUtf8(
+            TorManager::buildTorrc(9050, "C:/Users/A B/tor/data", {}, {}));
+        QVERIFY(torrc.contains("SocksPort 127.0.0.1:9050"));
+        QVERIFY(torrc.contains("SafeSocks 1"));
+        QVERIFY(torrc.contains("ClientOnly 1"));
+        QVERIFY(torrc.contains("DataDirectory \"C:/Users/A B/tor/data\""));
+        QVERIFY(!torrc.contains("ControlPort"));
+        QVERIFY(!torrc.contains("GeoIPFile"));
+    }
+    void torAutostartRules()
+    {
+        QTemporaryDir dir;
+        QFile exe(dir.filePath("tor"));
+        QVERIFY(exe.open(QIODevice::WriteOnly));
+        exe.close();
+        QVERIFY(TorManager::canAutostart("127.0.0.1:9050", exe.fileName()));
+        QVERIFY(!TorManager::canAutostart("192.168.1.9:9050", exe.fileName()));
+        QVERIFY(!TorManager::canAutostart("127.0.0.1:9050", dir.filePath("missing")));
+        QVERIFY(!TorManager::canAutostart("127.0.0.1:9050", {}));
+    }
+
+#ifndef Q_OS_WIN
+    void torManagerStartsFakeTor()
+    {
+        QTemporaryDir dir;
+        const QString script = dir.filePath("tor");
+        QFile file(script);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("#!/bin/sh\necho 'Nov 08 [notice] Bootstrapped 10% (conn): x'\n"
+                   "echo 'Nov 08 [notice] Bootstrapped 100% (done): Done'\nsleep 30\n");
+        file.close();
+        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+        TorManager manager;
+        QSignalSpy progress(&manager, &TorManager::progress);
+        QSignalSpy ready(&manager, &TorManager::ready);
+        QSignalSpy failed(&manager, &TorManager::failed);
+        QVERIFY(manager.start(script, "127.0.0.1:19050", dir.filePath("work")));
+        QVERIFY(ready.wait(5000));
+        QVERIFY(failed.isEmpty());
+        QCOMPARE(progress.size(), 2);
+        QCOMPARE(progress.last().first().toInt(), 100);
+
+        QFile torrc(dir.filePath("work/torrc"));
+        QVERIFY(torrc.open(QIODevice::ReadOnly));
+        QVERIFY(torrc.readAll().contains("SocksPort 127.0.0.1:19050"));
+        manager.stop();
+        QVERIFY(!manager.isRunning());
+    }
+    void torManagerReportsEarlyExit()
+    {
+        QTemporaryDir dir;
+        const QString script = dir.filePath("tor");
+        QFile file(script);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("#!/bin/sh\necho 'boom'\nexit 3\n");
+        file.close();
+        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+        TorManager manager;
+        QSignalSpy failed(&manager, &TorManager::failed);
+        QVERIFY(manager.start(script, "127.0.0.1:19051", dir.filePath("work")));
+        QVERIFY(failed.wait(5000));
+        QVERIFY(failed.first().first().toString().contains("boom"));
+    }
+#endif
+
+    // ---- per-site zoom
+    void zoomStorePersistsAndClamps()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("zoom.json");
+        {
+            ZoomStore store(path);
+            QCOMPARE(store.zoomFor("example.com"), 1.0);
+            store.setZoom("Example.COM", 1.5);
+            store.setZoom("big.example", 99.0);
+            store.setZoom("small.example", 0.0);
+        }
+        ZoomStore reloaded(path);
+        QCOMPARE(reloaded.zoomFor("example.com"), 1.5);
+        QCOMPARE(reloaded.zoomFor("big.example"), ZoomStore::MaximumZoom);
+        QCOMPARE(reloaded.zoomFor("small.example"), ZoomStore::MinimumZoom);
+        reloaded.setZoom("example.com", 1.0);  // back to default forgets the host
+        QCOMPARE(ZoomStore(path).zoomFor("example.com"), 1.0);
+    }
+    void zoomStoreInMemoryWritesNothing()
+    {
+        ZoomStore store{QString()};
+        store.setZoom("a.example", 2.0);
+        QCOMPARE(store.zoomFor("a.example"), 2.0);
+        QCOMPARE(store.size(), qsizetype(1));
+    }
+
+    void portableDataRoot()
+    {
+        QTemporaryDir dir;
+        QCOMPARE(resolveDataRoot(dir.path(), "/std"), QString("/std"));
+        QFile flag(dir.filePath("portable.flag"));
+        QVERIFY(flag.open(QIODevice::WriteOnly));
+        flag.close();
+        QCOMPARE(resolveDataRoot(dir.path(), "/std"), dir.path() + "/data");
+    }
+
+    // ---- page translation
+    void translateBatches()
+    {
+        QStringList texts;
+        for (int i = 0; i < 10; ++i) texts << QString(100, QChar('a' + i));
+        const auto batches = translate::makeBatches(texts, 350, 60);  // ~3 texts per batch
+        QCOMPARE(batches.size(), 4);
+        int seen = 0;
+        for (const auto &batch : batches) {
+            QVERIFY(batch.size() <= 3);
+            for (int index : batch) QCOMPARE(index, seen++);  // order kept, nothing lost
+        }
+        QCOMPARE(seen, 10);
+        QCOMPARE(translate::makeBatches(texts, 100000, 4).size(), 3);  // item limit
+        QVERIFY(translate::makeBatches({}, 100, 10).isEmpty());
+        QCOMPARE(translate::makeBatches({QString(500, 'x')}, 100, 10).size(), 1);  // oversized text goes alone
+    }
+    void translateRequestFormat()
+    {
+        QCOMPARE(translate::requestBody({"a b", "c&d"}), QByteArray("q=a%20b%0Ac%26d"));
+        const QUrl url = translate::endpointUrl("uk");
+        QCOMPARE(url.host(), QString("translate.googleapis.com"));
+        QVERIFY(url.query().contains("tl=uk"));
+        QVERIFY(url.query().contains("client=gtx"));
+    }
+    void translateSplitResponse()
+    {
+        QString detected;
+        // Google returns one segment per sentence; newlines stay inside the segments.
+        const QByteArray answer = QString::fromUtf8(
+            "[[[\"Привіт\\n\",\"Hello\\n\",null,null,3],[\"Світ. Як справи?\",\"World. How are you?\",null,null,3]],null,\"en\"]").toUtf8();
+        const auto lines = translate::splitTranslation(answer, 2, &detected);
+        QVERIFY(lines.has_value());
+        QCOMPARE(*lines, QStringList({"Привіт", "Світ. Як справи?"}));
+        QCOMPARE(detected, QString("en"));
+        QVERIFY(!translate::splitTranslation(answer, 3).has_value());  // line count mismatch
+        QVERIFY(!translate::splitTranslation("not json", 1).has_value());
+        QVERIFY(!translate::splitTranslation("[]", 1).has_value());
+        // A trailing empty line is tolerated.
+        const auto trailing = translate::splitTranslation(R"json([[["a\nb\n","x"]],null,"de"])json", 2);
+        QVERIFY(trailing.has_value());
+    }
+    void translateScriptsAreWellFormed()
+    {
+        const QString apply = translate::applyScript({"x \"quoted\"", "</script>"}, "T</script>");
+        QVERIFY(apply.contains("\\\"quoted\\\""));
+        QVERIFY(translate::collectScript().contains("__dmuTr"));
+        QVERIFY(translate::restoreScript().contains("__dmuTr"));
+        QVERIFY(!translate::collectScript().contains("%1"));  // placeholder substituted
+    }
+    void translateLanguageDetection()
+    {
+        QVERIFY(translate::needsTranslation("en-US", "uk"));
+        QVERIFY(!translate::needsTranslation("uk", "uk-UA"));
+        QVERIFY(!translate::needsTranslation("", "uk"));
+        QVERIFY(!translate::needsTranslation("x-default", "uk"));
+        QCOMPARE(translate::primaryLanguage("PT_br"), QString("pt"));
+        QCOMPARE(translate::languageName("uk"), QString("Українська"));
+    }
+
+    // ---- history ranges
+    void historyPresets()
+    {
+        const QDateTime now(QDate(2026, 11, 11), QTime(15, 30));
+        QVERIFY(rangeFor(HistoryPreset::AllTime, now).isUnbounded());
+        const TimeRange hour = rangeFor(HistoryPreset::LastHour, now);
+        QVERIFY(hour.contains(now.addSecs(-1800)));
+        QVERIFY(!hour.contains(now.addSecs(-3700)));
+        const TimeRange yesterday = rangeFor(HistoryPreset::Yesterday, now);
+        QVERIFY(yesterday.contains(QDateTime(QDate(2026, 11, 10), QTime(23, 59))));
+        QVERIFY(!yesterday.contains(QDateTime(QDate(2026, 11, 11), QTime(0, 0))));
+        QVERIFY(!yesterday.contains(QDateTime(QDate(2026, 11, 9), QTime(23, 59))));
+        const TimeRange month = rangeFor(HistoryPreset::ThisMonth, now);
+        QVERIFY(month.contains(QDateTime(QDate(2026, 11, 1), QTime(0, 0))));
+        QVERIFY(!month.contains(QDateTime(QDate(2026, 10, 31), QTime(23, 59))));
+        QVERIFY(dayHeading(now.date(), now.date()).startsWith(QStringLiteral("Сьогодні")));
+        QVERIFY(dayHeading(now.date().addDays(-1), now.date()).startsWith(QStringLiteral("Вчора")));
+    }
+    void historyRemoveBetween()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("history.json");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("[{\"url\":\"https://a.example/\",\"title\":\"A\",\"time\":\"2026-11-11T10:00:00\"},"
+                   "{\"url\":\"https://b.example/\",\"title\":\"B\",\"time\":\"2026-11-10T10:00:00\"},"
+                   "{\"url\":\"https://c.example/\",\"title\":\"C\",\"time\":\"2026-10-01T10:00:00\"}]");
+        file.close();
+
+        UrlRecordStore store(path, 100);
+        QCOMPARE(store.records().size(), qsizetype(3));
+        const TimeRange october{QDateTime(QDate(2026, 10, 1), QTime(0, 0)),
+                                QDateTime(QDate(2026, 11, 1), QTime(0, 0))};
+        QCOMPARE(store.countBetween(october), qsizetype(1));
+        QCOMPARE(store.removeBetween(october), qsizetype(1));
+        QCOMPARE(store.records().size(), qsizetype(2));
+        QCOMPARE(store.removeUrls({QUrl("https://a.example/"), QUrl("https://zzz.example/")}), qsizetype(1));
+        QCOMPARE(store.records().first().url, QUrl("https://b.example/"));
+        QCOMPARE(store.removeBetween(TimeRange{}), qsizetype(1));  // unbounded = everything
+        QVERIFY(store.records().isEmpty());
+    }
+
+    // ---- extensions
+    void matchPatterns_data()
+    {
+        QTest::addColumn<QString>("pattern");
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<bool>("matches");
+        QTest::newRow("all") << "<all_urls>" << "https://a.example/x?y=1" << true;
+        QTest::newRow("all-not-file") << "<all_urls>" << "file:///etc/passwd" << false;
+        QTest::newRow("sub") << "https://*.example.com/*" << "https://www.example.com/a" << true;
+        QTest::newRow("apex") << "https://*.example.com/*" << "https://example.com/" << true;
+        QTest::newRow("lookalike") << "https://*.example.com/*" << "https://evilexample.com/" << false;
+        QTest::newRow("suffix-trick") << "https://example.com/*" << "https://example.com.evil.org/" << false;
+        QTest::newRow("scheme-star") << "*://example.com/*" << "http://example.com/a" << true;
+        QTest::newRow("path") << "https://example.com/docs/*" << "https://example.com/other" << false;
+        QTest::newRow("query-wild") << "https://example.com/s?q=*" << "https://example.com/s?q=cats" << true;
+        QTest::newRow("any-port") << "http://localhost/*" << "http://localhost:3000/app" << true;
+        QTest::newRow("explicit-port") << "http://localhost:3000/*" << "http://localhost:4000/" << false;
+        QTest::newRow("dot-escaped") << "https://example.com/*" << "https://exampleXcom/" << false;
+    }
+    void matchPatterns()
+    {
+        QFETCH(QString, pattern);
+        QFETCH(QString, url);
+        QFETCH(bool, matches);
+        const QString regex = extensions::matchPatternToRegex(pattern);
+        QVERIFY(!regex.isEmpty());
+        QCOMPARE(QRegularExpression(regex).match(url).hasMatch(), matches);
+    }
+    void matchPatternsRejectInvalid()
+    {
+        for (const char *bad : {"file:///*", "ftp://a.example/*", "https://a.*.com/*",
+                                "https://*./*", "javascript:alert(1)", "", "example.com"}) {
+            QVERIFY2(extensions::matchPatternToRegex(bad).isEmpty(), bad);
+        }
+    }
+    void manifestParsing()
+    {
+        QString error;
+        const auto ok = extensions::parseManifest(
+            "{\"name\":\"Dark Mode!\",\"version\":\"1.2\",\"permissions\":[\"tabs\"],"
+            "\"content_scripts\":[{\"matches\":[\"https://*.example.com/*\",\"file:///x\"],"
+            "\"js\":[\"a.js\",\"../evil.js\"],\"css\":[\"a.css\"],\"run_at\":\"document_start\"}]}",
+            &error);
+        QVERIFY2(ok.has_value(), qPrintable(error));
+        QCOMPARE(ok->id, QString("dark-mode"));
+        QCOMPARE(ok->scripts.first().js, QStringList{"a.js"});
+        QCOMPARE(ok->scripts.first().runAt, QString("document_start"));
+        QCOMPARE(ok->allMatches(), QStringList{"https://*.example.com/*"});
+        QVERIFY(ok->warnings.size() >= 3);  // file: pattern, ../ path, permissions
+
+        QVERIFY(!extensions::parseManifest("not json", &error).has_value());
+        QVERIFY(!extensions::parseManifest("{\"name\":\"x\",\"background\":{}}", &error).has_value());
+        QVERIFY(error.contains("content_scripts"));
+        QVERIFY(!extensions::parseManifest("{\"name\":\"__MSG_name__\",\"content_scripts\":[]}", &error).has_value());
+    }
+    void userScriptParsing()
+    {
+        QString error;
+        const QString source =
+            "// ==UserScript==\n// @name  Hello Script\n// @version 2.0\n"
+            "// @match https://example.com/*\n// @include /regex/\n// @run-at document-start\n"
+            "// @grant GM_setValue\n// ==/UserScript==\nconsole.log(1)";
+        const auto result = extensions::parseUserScript(source, "x.user.js", &error);
+        QVERIFY2(result.has_value(), qPrintable(error));
+        QCOMPARE(result->extension.name, QString("Hello Script"));
+        QCOMPARE(result->extension.scripts.first().runAt, QString("document_start"));
+        QCOMPARE(result->extension.warnings.size(), 2);  // bad @include + GM_ grant
+        QVERIFY(extensions::parseManifest(result->manifestJson, &error).has_value());
+
+        QVERIFY(!extensions::parseUserScript("console.log(1)", "a.js", &error).has_value());
+        QVERIFY(!extensions::parseUserScript("// ==UserScript==\n// @name x\n// ==/UserScript==", "a.js", &error).has_value());
+    }
+    void buildScriptsStaysInsideDirectory()
+    {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("ext");
+        QFile outside(dir.filePath("secret.js"));
+        QVERIFY(outside.open(QIODevice::WriteOnly));
+        outside.write("steal()");
+        outside.close();
+        QFile inside(dir.filePath("ext/a.js"));
+        QVERIFY(inside.open(QIODevice::WriteOnly));
+        inside.write("document.title='x'");
+        inside.close();
+#ifndef Q_OS_WIN
+        // A symlink pointing out of the extension directory must not be followed.
+        // (On Windows QFile::link makes a ".lnk" shortcut file, which QFileInfo
+        // resolves differently, so the case is covered on Unix only.)
+        QFile::link(dir.filePath("secret.js"), dir.filePath("ext/link.js"));
+#endif
+
+        Extension extension;
+        extension.id = "t";
+        extension.name = "T";
+        extension.directory = dir.filePath("ext");
+        ContentScript script;
+        script.matches = {"https://example.com/*"};
+        script.js = {"a.js", "link.js", "missing.js"};
+        extension.scripts << script;
+
+        QStringList warnings;
+        const QList<InjectableScript> scripts = extensions::buildScripts(extension, &warnings);
+        QCOMPARE(scripts.size(), 1);
+        QVERIFY(scripts.first().source.contains("document.title='x'"));
+        QVERIFY(scripts.first().source.contains("example"));
+        QVERIFY(!scripts.first().source.contains("steal()"));
+        QCOMPARE(warnings.size(), 2);
+    }
+
+    void extensionStoreLifecycle()
+    {
+        QTemporaryDir work;
+        const QString source = work.filePath("src-ext");
+        QDir().mkpath(source);
+        const auto write = [](const QString &path, const QByteArray &data) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(data);
+        };
+        write(source + "/manifest.json",
+              "{\"name\":\"Demo\",\"version\":\"1\",\"content_scripts\":"
+              "[{\"matches\":[\"https://example.com/*\"],\"js\":[\"a.js\"]}]}");
+        write(source + "/a.js", "document.title='demo'");
+
+        ExtensionStore store(work.filePath("installed"));
+        QSignalSpy changed(&store, &ExtensionStore::changed);
+        QString error;
+        QVERIFY2(store.installFolder(source, &error), qPrintable(error));
+        QCOMPARE(store.extensions().size(), qsizetype(1));
+        QCOMPARE(store.extensions().first().id, QString("demo"));
+        QVERIFY(store.extensions().first().enabled);
+        QCOMPARE(store.injectableScripts().size(), qsizetype(1));
+
+        store.setEnabled("demo", false);
+        QVERIFY(store.injectableScripts().isEmpty());
+        ExtensionStore reloaded(work.filePath("installed"));  // state survives a restart
+        QCOMPARE(reloaded.extensions().size(), qsizetype(1));
+        QVERIFY(!reloaded.extensions().first().enabled);
+
+        QVERIFY(store.remove("demo"));
+        QVERIFY(store.extensions().isEmpty());
+        QVERIFY(!QFileInfo::exists(work.filePath("installed/demo")));
+        QVERIFY(changed.size() >= 3);
+
+        QVERIFY(!store.installFolder(work.filePath("missing"), &error));
+    }
+    void extensionStoreUserScript()
+    {
+        QTemporaryDir work;
+        QFile f(work.filePath("hello.user.js"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("// ==UserScript==\n// @name Hello\n// @match https://example.com/*\n// ==/UserScript==\nalert(1)");
+        f.close();
+        ExtensionStore store(work.filePath("installed"));
+        QString error;
+        QVERIFY2(store.installUserScript(f.fileName(), &error), qPrintable(error));
+        QCOMPARE(store.extensions().first().name, QString("Hello"));
+        const QList<InjectableScript> scripts = store.injectableScripts();
+        QCOMPARE(scripts.size(), qsizetype(1));
+        QVERIFY(scripts.first().source.contains("alert(1)"));
+    }
+    void extensionStoreArchive()
+    {
+        const QString zip = QStandardPaths::findExecutable("zip");
+        if (zip.isEmpty() || QStandardPaths::findExecutable("unzip").isEmpty()) QSKIP("zip/unzip not available");
+        QTemporaryDir work;
+        QDir().mkpath(work.filePath("pkg/inner"));
+        QFile m(work.filePath("pkg/inner/manifest.json"));
+        QVERIFY(m.open(QIODevice::WriteOnly));
+        m.write("{\"name\":\"Zipped\",\"content_scripts\":[{\"matches\":[\"https://a.example/*\"],\"js\":[\"a.js\"]}]}");
+        m.close();
+        QFile j(work.filePath("pkg/inner/a.js"));
+        QVERIFY(j.open(QIODevice::WriteOnly));
+        j.write("1");
+        j.close();
+        QProcess p;
+        p.setWorkingDirectory(work.filePath("pkg"));
+        p.start(zip, {"-qr", work.filePath("ext.zip"), "inner"});
+        QVERIFY(p.waitForFinished(10000));
+
+        ExtensionStore store(work.filePath("installed"));
+        QString error;
+        QVERIFY2(store.installArchive(work.filePath("ext.zip"), &error), qPrintable(error));
+        QCOMPARE(store.extensions().first().id, QString("zipped"));
+        QVERIFY(!store.installArchive(work.filePath("nope.zip"), &error));
+    }
+
+    void textTranslatorTranslatesBatches()
+    {
+        MockTranslateServer mock;
+        QNetworkAccessManager network;
+        TextTranslator translator(&network, nullptr, mock.endpoint());
+        QSignalSpy done(&translator, &TextTranslator::finished);
+        translator.start({"hello", "world", "foo bar"}, "uk");
+        QVERIFY(done.wait(8000));
+        QCOMPARE(done.first().at(0).toStringList(), QStringList({"HELLO", "WORLD", "FOO BAR"}));
+        QCOMPARE(done.first().at(1).toString(), QString("en"));
+        QCOMPARE(mock.requests, 1);  // three short texts travel in one request
+    }
+    void textTranslatorSplitsMergedAnswers()
+    {
+        MockTranslateServer mock;
+        mock.mode = MockTranslateServer::MergeLines;
+        QNetworkAccessManager network;
+        TextTranslator translator(&network, nullptr, mock.endpoint());
+        QSignalSpy done(&translator, &TextTranslator::finished);
+        translator.start({"a", "b", "c", "d"}, "uk");
+        QVERIFY(done.wait(8000));
+        QCOMPARE(done.first().at(0).toStringList(), QStringList({"A", "B", "C", "D"}));
+        QVERIFY(mock.requests > 1);  // the batch was halved until the answers matched
+    }
+    void textTranslatorReportsRateLimit()
+    {
+        MockTranslateServer mock;
+        mock.mode = MockTranslateServer::TooManyRequests;
+        QNetworkAccessManager network;
+        TextTranslator translator(&network, nullptr, mock.endpoint());
+        QSignalSpy failed(&translator, &TextTranslator::failed);
+        translator.start({"hello"}, "uk");
+        QVERIFY(failed.wait(8000));
+        QVERIFY(failed.first().first().toString().contains("429"));
+    }
+    void textTranslatorEmptyInput()
+    {
+        QNetworkAccessManager network;
+        TextTranslator translator(&network);
+        QSignalSpy done(&translator, &TextTranslator::finished);
+        translator.start({}, "uk");
+        QCOMPARE(done.size(), 1);
+    }
+
+
+    void startPageAppearance()
+    {
+        StartPageModel plain;
+        const QString base = buildStartPageHtml(plain);
+        QVERIFY(base.contains("img-src data:"));
+        QVERIFY(!base.contains("url(data:"));
+
+        StartPageModel themed;
+        themed.explicitScheme = true;
+        themed.dark = true;
+        themed.accent = "#e5484d";
+        themed.backgroundDataUrl = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD=";
+        const QString html = buildStartPageHtml(themed);
+        QVERIFY(html.contains("color-scheme:dark"));
+        QVERIFY(html.contains("--accent:#e5484d"));
+        QVERIFY(html.contains("url(data:image/jpeg;base64,/9j/4AAQ"));
+
+        // Anything that is not a plain colour / base64 JPEG never reaches the CSS.
+        StartPageModel hostile;
+        hostile.accent = "red;}body{display:none";
+        hostile.backgroundDataUrl = "data:image/jpeg;base64,AAAA);}</style><script>alert(1)</script>";
+        const QString safe = buildStartPageHtml(hostile);
+        QVERIFY(!safe.contains("display:none"));
+        QVERIFY(!safe.contains("<script>alert"));
+        QVERIFY(!safe.contains("url(data:"));
+    }
+
+    void appearanceSettingsRoundTripAndValidation()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        Settings s;
+        s.themeMode = "dark";
+        s.accentColor = "#e5484d";
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QCOMPARE(loaded.themeMode, QString("dark"));
+        QCOMPARE(loaded.accentColor, QString("#e5484d"));
+
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("themeMode", "rainbow");
+        raw.setValue("accentColor", "red;}body{display:none");
+        raw.setValue("backgroundImage", "/definitely/missing.jpg");
+        raw.setValue("accentFromImage", true);
+        raw.sync();
+        const Settings bad = loadSettings(path);
+        QCOMPARE(bad.themeMode, QString("system"));
+        QCOMPARE(bad.accentColor, Settings().accentColor);
+        QVERIFY(bad.backgroundImage.isEmpty());
+        QVERIFY(!bad.accentFromImage);
+    }
+
+    // ---- reader mode
+    void readerRendersOnlyWhitelistedMarkup()
+    {
+        QString error;
+        const QString json = QString::fromUtf8(
+            "{\"title\":\"<b>Title</b> & co\",\"byline\":\"A. Author\",\"site\":\"example.com\",\"lang\":\"en\",\"chars\":900,\"blocks\":["
+            "{\"t\":\"h\",\"l\":2,\"x\":\"Intro <script>alert(1)</script>\"},"
+            "{\"t\":\"p\",\"r\":[{\"x\":\"Hello \"},{\"x\":\"link\",\"h\":\"https://example.com/a?b=1&c=2\"},{\"x\":\" bad\",\"h\":\"javascript:alert(1)\"}]},"
+            "{\"t\":\"img\",\"s\":\"https://img.example.com/a.jpg\",\"a\":\"alt \\\" onerror=\\\"x\"},"
+            "{\"t\":\"img\",\"s\":\"javascript:alert(2)\",\"a\":\"evil\"},"
+            "{\"t\":\"img\",\"s\":\"data:text/html,<script>1</script>\",\"a\":\"evil2\"},"
+            "{\"t\":\"ul\",\"i\":[[{\"x\":\"one\"}],[{\"x\":\"two\"}]]},"
+            "{\"t\":\"pre\",\"x\":\"if (a < b) {}\"},"
+            "{\"t\":\"script\",\"x\":\"alert(3)\"},"
+            "{\"t\":\"q\",\"r\":[{\"x\":\"quote\"}]}]}");
+        const auto article = reader::parseArticle(json, &error);
+        QVERIFY2(article.has_value(), qPrintable(error));
+        const QString html = reader::renderHtml(*article, QUrl("https://example.com/post"), false, "#e5484d");
+
+        QVERIFY(html.contains("&lt;b&gt;Title&lt;/b&gt; &amp; co"));            // title escaped
+        QVERIFY(html.contains("Intro &lt;script&gt;alert(1)&lt;/script&gt;"));  // text stays text
+        QVERIFY(html.contains("href=\"https://example.com/a?b=1&amp;c=2\""));
+        QVERIFY(!html.contains("javascript:"));
+        QVERIFY(!html.contains("data:text/html"));
+        QVERIFY(!html.contains("alert(2)") && !html.contains("alert(3)"));
+        QVERIFY(html.contains("<li>one</li>"));
+        QVERIFY(html.contains("<pre>if (a &lt; b) {}</pre>"));
+        QVERIFY(html.contains("<blockquote>quote</blockquote>"));
+        QVERIFY(html.contains("alt=\"alt &quot; onerror=&quot;x\""));            // attribute cannot be broken out of
+        QVERIFY(html.contains("--accent:#e5484d"));
+        QCOMPARE(html.count("<script>"), 1);                                    // only the reader's own script
+        QVERIFY(html.contains("max-width:100%;"));                              // '%' survived QString::arg
+        QVERIFY(!html.contains("%%"));
+        QVERIFY(html.contains("i=i+1;if(i>2)i=0"));
+
+        const QString dark = reader::renderHtml(*article, QUrl(), true, "not a color");
+        QVERIFY(dark.contains("--bg:#16181c"));
+        QVERIFY(dark.contains("--accent:#2f6df6"));                              // invalid accent replaced
+    }
+    void readerRejectsNonArticles()
+    {
+        QString error;
+        QVERIFY(!reader::parseArticle("not json", &error).has_value());
+        QVERIFY(!reader::parseArticle("{\"title\":\"x\",\"chars\":40,\"blocks\":[{\"t\":\"p\",\"r\":[{\"x\":\"short\"}]}]}", &error).has_value());
+        QVERIFY(error.contains("не схожа"));
+        QVERIFY(reader::extractScript().contains("JSON.stringify"));
+        QVERIFY(!reader::extractScript().contains("%1"));
+    }
+
+    void permissionStoreRemembersAndPersists()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("permissions.json");
+        const QUrl site("https://Example.com:443/page?x=1#y");
+        {
+            PermissionStore store(path);
+            QCOMPARE(store.decision(site, "camera"), PermissionDecision::Ask);
+            QVERIFY(store.set(site, "camera", PermissionDecision::Allow));
+            QVERIFY(store.set(site, "geolocation", PermissionDecision::Deny));
+            QCOMPARE(store.decision(QUrl("https://example.com:443/other"), "camera"), PermissionDecision::Allow);
+            QCOMPARE(store.decision(QUrl("https://other.org/"), "camera"), PermissionDecision::Ask);   // per site
+            QCOMPARE(store.decision(QUrl("http://example.com:443/"), "camera"), PermissionDecision::Ask);  // per scheme
+
+            // never remember "allow" for screen sharing, clipboard, mouse lock
+            QVERIFY(!store.set(site, "screen", PermissionDecision::Allow));
+            QVERIFY(!store.set(site, "clipboard", PermissionDecision::Allow));
+            QVERIFY(store.set(site, "screen", PermissionDecision::Deny));  // deny is fine
+            QVERIFY(!store.set(site, "bogus-key", PermissionDecision::Deny));
+            QVERIFY(!store.set(QUrl("about:blank"), "camera", PermissionDecision::Allow));
+        }
+        PermissionStore reloaded(path);  // survives a restart
+        QCOMPARE(reloaded.entries().size(), qsizetype(3));
+        QCOMPARE(reloaded.decision(site, "geolocation"), PermissionDecision::Deny);
+
+        QVERIFY(reloaded.set(site, "camera", PermissionDecision::Ask));  // "ask again" removes the entry
+        QCOMPARE(reloaded.entries().size(), qsizetype(2));
+        QVERIFY(!reloaded.remove("https://example.com:443", "camera"));
+        reloaded.clear();
+        QVERIFY(reloaded.entries().isEmpty());
+    }
+    void permissionStoreRejectsTamperedFile()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("permissions.json");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[{\"origin\":\"https://ok.example\",\"key\":\"camera\",\"decision\":\"allow\"},"
+                "{\"origin\":\"https://ok.example\",\"key\":\"screen\",\"decision\":\"allow\"},"
+                "{\"origin\":\"javascript:alert(1)\",\"key\":\"camera\",\"decision\":\"allow\"},"
+                "{\"origin\":\"https://ok.example/path\",\"key\":\"camera\",\"decision\":\"deny\"},"
+                "{\"origin\":\"https://bad.example\",\"key\":\"nope\",\"decision\":\"allow\"},"
+                "{\"origin\":\"https://x.example\",\"key\":\"camera\",\"decision\":\"maybe\"}]");
+        f.close();
+        PermissionStore store(path);
+        QCOMPARE(store.entries().size(), qsizetype(1));  // only the first line is valid
+        QCOMPARE(store.entries().first().key, QString("camera"));
+
+        PermissionStore memoryOnly{QString()};  // private windows: nothing written
+        QVERIFY(memoryOnly.set(QUrl("https://a.example"), "camera", PermissionDecision::Deny));
+        QCOMPARE(memoryOnly.entries().size(), qsizetype(1));
+    }
+
+};
+
+QTEST_MAIN(DmuTests)
+#include "test_main.moc"

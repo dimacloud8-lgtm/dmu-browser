@@ -1,0 +1,26 @@
+add_executable(dmu_tests
+    test_main.cpp
+    ../src/ui/start_page.cpp
+)
+target_link_libraries(dmu_tests PRIVATE dmu_core Qt6::Test)
+target_include_directories(dmu_tests PRIVATE ../src)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-results)
+# Report files (-o) so failures stay readable where CTest swallows QTest's stdout (Windows CI).
+add_test(NAME dmu_tests COMMAND dmu_tests -o ${CMAKE_BINARY_DIR}/test-results/dmu_tests.txt,txt -o -,txt)
+set_tests_properties(dmu_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Browser-engine integration tests (need a Chromium-capable environment;
+# not registered with ctest by default: run ./dmu_integration manually/CI).
+find_package(Qt6 REQUIRED COMPONENTS WebEngineWidgets Widgets)
+add_executable(dmu_integration integration/test_page.cpp ../src/ui/page_capture.cpp
+    ../src/ui/browser_page.cpp ../src/ui/start_page.cpp ../src/ui/browser_tab.cpp ../src/ui/split_pane.cpp
+    ../src/ui/web_view.cpp ../src/ui/permission_prompter.cpp ../src/ui/cookies_dialog.cpp)
+target_link_libraries(dmu_integration PRIVATE dmu_core Qt6::Test Qt6::WebEngineWidgets Qt6::Widgets)
+target_include_directories(dmu_integration PRIVATE ../src)
+
+# Widget tests (offscreen): dialogs and panels without the browser engine.
+add_executable(dmu_ui_tests ui/test_ui.cpp ../src/ui/library_dialog.cpp ../src/ui/theme.cpp ../src/ui/appearance_dialog.cpp ../src/ui/region_selector.cpp ../src/ui/screenshot_dialog.cpp ../src/ui/tab_search_dialog.cpp ../src/ui/permissions_dialog.cpp ../src/net/download_manager.cpp)
+target_link_libraries(dmu_ui_tests PRIVATE dmu_core Qt6::Test Qt6::Widgets)
+target_include_directories(dmu_ui_tests PRIVATE ../src)
+add_test(NAME dmu_ui_tests COMMAND dmu_ui_tests -o ${CMAKE_BINARY_DIR}/test-results/dmu_ui_tests.txt,txt -o -,txt)
+set_tests_properties(dmu_ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

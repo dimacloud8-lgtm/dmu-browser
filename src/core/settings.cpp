@@ -1,0 +1,126 @@
+#include "settings.h"
+
+#include "translate.h"
+#include "url_utils.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSettings>
+
+namespace dmu {
+
+namespace {
+QStringList sanitizedHosts(const QStringList &values)
+{
+    QStringList result;
+    for (const QString &value : values) {
+        const QString host = url::normalizeHost(value);
+        if (!host.isEmpty() && !result.contains(host)) result.append(host);
+    }
+    return result;
+}
+} // namespace
+
+Settings loadSettings(const QString &path)
+{
+    Settings defaults;
+    QSettings store(path, QSettings::IniFormat);
+
+    Settings s;
+    s.homepage = store.value("homepage", defaults.homepage).toString();
+    s.searchEngine = store.value("searchEngine", defaults.searchEngine).toString();
+    s.httpsOnly = store.value("httpsOnly", defaults.httpsOnly).toBool();
+    s.httpsExceptions = sanitizedHosts(
+        store.value("httpsExceptions").toStringList());
+    s.sendGpc = store.value("sendGpc", defaults.sendGpc).toBool();
+    s.blockTrackers = store.value("blockTrackers", defaults.blockTrackers).toBool();
+    s.blockThirdPartyCookies = store.value(
+        "blockThirdPartyCookies", defaults.blockThirdPartyCookies).toBool();
+    s.restoreSession = store.value("restoreSession", defaults.restoreSession).toBool();
+    s.askDownloadLocation = store.value(
+        "askDownloadLocation", defaults.askDownloadLocation).toBool();
+    s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
+    s.webglEnabled = store.value("webglEnabled", defaults.webglEnabled).toBool();
+    s.translateTarget = store.value("translateTarget", defaults.translateTarget).toString();
+    s.translateOffer = store.value("translateOffer", defaults.translateOffer).toBool();
+    s.extensionsEnabled = store.value("extensionsEnabled", defaults.extensionsEnabled).toBool();
+    s.sleepingTabs = store.value("sleepingTabs", defaults.sleepingTabs).toBool();
+    s.sleepAfterMinutes = store.value("sleepAfterMinutes", defaults.sleepAfterMinutes).toInt();
+    s.themeMode = store.value("themeMode", defaults.themeMode).toString();
+    s.accentColor = store.value("accentColor", defaults.accentColor).toString();
+    s.backgroundImage = store.value("backgroundImage", defaults.backgroundImage).toString();
+    s.accentFromImage = store.value("accentFromImage", defaults.accentFromImage).toBool();
+
+    if (!s.homepage.isEmpty() && url::fromUserInput(s.homepage, {}).isEmpty()) {
+        s.homepage.clear();
+    }
+    s.sleepAfterMinutes = qBound(1, s.sleepAfterMinutes, 240);
+    if (s.themeMode != QLatin1String("light") && s.themeMode != QLatin1String("dark")) {
+        s.themeMode = defaults.themeMode;
+    }
+    static const QRegularExpression hexColor(QStringLiteral("^#[0-9a-fA-F]{6}$"));
+    if (!hexColor.match(s.accentColor).hasMatch()) s.accentColor = defaults.accentColor;
+    if (!s.backgroundImage.isEmpty() && !QFileInfo::exists(s.backgroundImage)) s.backgroundImage.clear();
+    if (s.backgroundImage.isEmpty()) s.accentFromImage = false;
+    if (!translate::isSupportedLanguage(s.translateTarget)) s.translateTarget = defaults.translateTarget;
+    if (!url::isValidSearchTemplate(s.searchEngine)) {
+        s.searchEngine = defaults.searchEngine;
+    }
+    return s;
+}
+
+bool saveSettings(const QString &path, const Settings &s)
+{
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSettings store(path, QSettings::IniFormat);
+    store.setValue("homepage", s.homepage);
+    store.setValue("searchEngine", s.searchEngine);
+    store.setValue("httpsOnly", s.httpsOnly);
+    store.setValue("httpsExceptions", sanitizedHosts(s.httpsExceptions));
+    store.setValue("sendGpc", s.sendGpc);
+    store.setValue("blockTrackers", s.blockTrackers);
+    store.setValue("blockThirdPartyCookies", s.blockThirdPartyCookies);
+    store.setValue("restoreSession", s.restoreSession);
+    store.setValue("askDownloadLocation", s.askDownloadLocation);
+    store.setValue("clearDataOnExit", s.clearDataOnExit);
+    store.setValue("translateTarget", s.translateTarget);
+    store.setValue("translateOffer", s.translateOffer);
+    store.setValue("extensionsEnabled", s.extensionsEnabled);
+    store.setValue("sleepingTabs", s.sleepingTabs);
+    store.setValue("sleepAfterMinutes", s.sleepAfterMinutes);
+    store.setValue("themeMode", s.themeMode);
+    store.setValue("accentColor", s.accentColor);
+    store.setValue("backgroundImage", s.backgroundImage);
+    store.setValue("accentFromImage", s.accentFromImage);
+    store.setValue("webglEnabled", s.webglEnabled);
+    store.sync();
+    return store.status() == QSettings::NoError;
+}
+
+Settings applyPolicy(Settings settings, const Policy &policy)
+{
+    if (policy.homepage) settings.homepage = *policy.homepage;
+    if (policy.searchEngine) settings.searchEngine = *policy.searchEngine;
+    if (policy.httpsOnly) {
+        settings.httpsOnly = *policy.httpsOnly;
+        if (settings.httpsOnly) settings.httpsExceptions.clear();
+    }
+    if (policy.clearDataOnExit) settings.clearDataOnExit = *policy.clearDataOnExit;
+    return settings;
+}
+
+Settings withoutPolicyFields(Settings edited, const Settings &user,
+                             const Policy &policy)
+{
+    if (policy.homepage) edited.homepage = user.homepage;
+    if (policy.searchEngine) edited.searchEngine = user.searchEngine;
+    if (policy.httpsOnly) {
+        edited.httpsOnly = user.httpsOnly;
+        edited.httpsExceptions = user.httpsExceptions;
+    }
+    if (policy.clearDataOnExit) edited.clearDataOnExit = user.clearDataOnExit;
+    return edited;
+}
+
+} // namespace dmu

@@ -1,0 +1,96 @@
+cmake_minimum_required(VERSION 3.21)
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" DMU_VERSION_STRING LIMIT_COUNT 1)
+project(DMU_Browser VERSION ${DMU_VERSION_STRING} LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+
+option(DMU_BUILD_TESTS "Build unit tests" ON)
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets WebEngineWidgets Network)
+
+set(DMU_CORE_SOURCES
+    src/core/file_utils.cpp
+    src/core/instance_channel.cpp
+    src/core/json_io.cpp
+    src/core/launch_options.cpp
+    src/core/policy.cpp
+    src/core/reader.cpp
+    src/core/translate.cpp
+    src/extensions/extension.cpp
+    src/extensions/extension_store.cpp
+    src/core/settings.cpp
+    src/core/url_utils.cpp
+    src/data/permission_store.cpp
+    src/data/time_range.cpp
+    src/data/url_record_store.cpp
+    src/data/zoom_store.cpp
+    src/net/filter_interceptor.cpp
+    src/net/text_translator.cpp
+    src/net/tor_manager.cpp
+)
+
+add_library(dmu_core STATIC ${DMU_CORE_SOURCES})
+target_include_directories(dmu_core PUBLIC src)
+target_compile_definitions(dmu_core PUBLIC DMU_VERSION="${PROJECT_VERSION}")
+target_link_libraries(dmu_core PUBLIC Qt6::Core Qt6::Network Qt6::WebEngineCore)
+
+set(DMU_PLATFORM_SOURCES resources/resources.qrc)
+if(WIN32)
+    set(DMU_RC_VERSION "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
+    set(DMU_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/dmu.ico")
+    configure_file(resources/dmu.rc.in ${CMAKE_CURRENT_BINARY_DIR}/dmu.rc @ONLY)
+    list(APPEND DMU_PLATFORM_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/dmu.rc)
+endif()
+
+qt_add_executable(DMU
+    ${DMU_PLATFORM_SOURCES}
+    src/main.cpp
+    src/net/download_manager.cpp
+    src/security/dpapi.cpp
+    src/security/password_vault.cpp
+    src/ui/browser_page.cpp
+    src/ui/appearance_dialog.cpp
+    src/ui/browser_tab.cpp
+    src/ui/permissions_dialog.cpp
+    src/ui/tab_search_dialog.cpp
+    src/ui/cookies_dialog.cpp
+    src/ui/page_capture.cpp
+    src/ui/split_pane.cpp
+    src/ui/region_selector.cpp
+    src/ui/screenshot_dialog.cpp
+    src/ui/theme.cpp
+    src/ui/extensions_dialog.cpp
+    src/ui/web_view.cpp
+    src/ui/web_view.h
+    src/ui/browser_window.cpp
+    src/ui/downloads_dialog.cpp
+    src/ui/library_dialog.cpp
+    src/ui/permission_prompter.cpp
+    src/ui/settings_dialog.cpp
+    src/ui/tab_widget.h
+    src/ui/start_page.cpp
+)
+target_link_libraries(DMU PRIVATE dmu_core Qt6::Widgets Qt6::WebEngineWidgets Qt6::Network)
+
+if(WIN32)
+    target_link_libraries(DMU PRIVATE Crypt32 Shell32)
+    set_target_properties(DMU PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
+
+if(MSVC)
+    target_compile_options(dmu_core PRIVATE /W4 /permissive-)
+    target_compile_options(DMU PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(dmu_core PRIVATE -Wall -Wextra)
+    target_compile_options(DMU PRIVATE -Wall -Wextra)
+endif()
+
+if(DMU_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_subdirectory(tests)
+endif()

@@ -1,0 +1,205 @@
+#pragma once
+
+#include "core/launch_options.h"
+#include "core/policy.h"
+#include "core/settings.h"
+
+#include <QList>
+#include <QPixmap>
+#include <QPointer>
+#include <QMainWindow>
+#include <QUrl>
+#include <QStringList>
+#include <QTimer>
+#include <atomic>
+#include <functional>
+#include <memory>
+
+class QAction;
+class QCompleter;
+class QLabel;
+class QLineEdit;
+class QMenu;
+class QStringListModel;
+class QToolBar;
+class QToolButton;
+class QWebEngineProfile;
+
+class QFrame;
+class QTimer;
+class QNetworkAccessManager;
+class QPushButton;
+
+namespace dmu {
+
+class BrowserTab;
+class DownloadManager;
+class DownloadsDialog;
+class FilterInterceptor;
+class PasswordVault;
+class PermissionPrompter;
+class TabWidget;
+class TorManager;
+class ExtensionStore;
+class CookieList;
+class PermissionStore;
+class UrlRecordStore;
+class ZoomStore;
+
+// Composition root: owns the profile and shared services, and wires tabs,
+// toolbar, menus and dialogs together.
+class BrowserWindow final : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    BrowserWindow(LaunchOptions options, Policy policy, QString dataRoot,
+                  QWidget *parent = nullptr);
+    ~BrowserWindow() override;
+
+    // Opens URLs forwarded by another launch of DMU for the same profile.
+    void openExternalUrls(const QList<QUrl> &urls);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
+private:
+    // construction
+    void setupProfile();
+    void setupToolbar();
+    void setupActions();
+    void setupStatusBar();
+    void startInitialTabs();
+    void checkTorProxy();
+    void startBundledTor(const QString &executable);
+
+    // tabs
+    BrowserTab *openTab(const QUrl &url, bool background = false,
+                        bool showStartPage = true);
+    void closeTab(int index);
+    void reopenClosedTab();
+    void showTabMenu(int index, const QPoint &globalPos);
+    void setupTranslateBar(QWidget *parent);
+    QNetworkAccessManager *translateNetwork();
+    void translateTab(BrowserTab *tab, const QString &language);
+    void showOriginal(BrowserTab *tab);
+    void refreshTranslateBar();
+    void offerTranslation(BrowserTab *tab);
+    void offerHttpFallback(BrowserTab *tab, const QUrl &failed);
+    void selectTabOffset(int offset);
+    BrowserTab *currentTab() const;
+    BrowserTab *tabAt(int index) const;
+    void wireTab(BrowserTab *tab);
+    void goHome(BrowserTab *tab);
+    void showStartPage(BrowserTab *tab);
+
+    // ui state
+    void navigateFromAddressBar();
+    void updateAddress();
+    void updateNavigationButtons();
+    void updateBookmarkButton();
+    void updateWindowTitle();
+    void updateCompleter();
+    void toggleFullScreen(bool on);
+
+    // settings / services
+    void applySettings();
+    void openSettings();
+    void openAppearance();
+    void openCookies();
+    void openPermissions();
+    void searchTabs();
+    void toggleReader();
+    void updateReaderButton();
+    void toggleSplitScreen();
+    void checkSleepingTabs();
+    void refreshTabLabel(BrowserTab *tab);
+    void activateCurrentTab();
+    void captureScreenshot();
+    void showScreenshot(const QPixmap &image, const QString &note);
+    void previewAppearance(const Settings &appearance);
+    void refreshStartPages();
+    void clearBrowsingData();
+    void showPrivacyShield();
+    void showAbout();
+    void showLibrary(int tabIndex);
+    void showExtensions();
+    void applyExtensions();
+    void showDownloads();
+    void showPasswordVault();
+    void importFilterList();
+    void toggleBookmark();
+    void printCurrent();
+    void launchSibling(const QStringList &arguments);
+    void switchProfile();
+
+    // session
+    QString sessionPath() const;
+    void scheduleSessionSave();
+    void saveSession();
+    QStringList loadSession(int *currentIndex, QStringList *pinned = nullptr) const;
+    void setTabPinned(BrowserTab *tab, bool pinned);
+
+    QAction *createAction(const QString &text, const QKeySequence &shortcut,
+                          std::function<void()> handler);
+
+    LaunchOptions options_;
+    Policy policy_;
+    QString dataRoot_;
+    QString profileRoot_;
+    Settings userSettings_;
+    Settings settings_;
+
+    QWebEngineProfile *profile_{};
+    FilterInterceptor *filter_{};
+    DownloadManager *downloads_{};
+    PermissionPrompter *prompter_{};
+    UrlRecordStore *bookmarks_{};
+    UrlRecordStore *history_{};
+    ZoomStore *zoom_{};
+    QStringList sessionHttpHosts_;   // HTTP allowed for this session only, never saved
+    QStringList httpAskedHosts_;
+    PasswordVault *vault_{};
+    DownloadsDialog *downloadsDialog_{};
+    std::shared_ptr<std::atomic<bool>> blockThirdPartyCookies_;
+
+    TabWidget *tabs_{};
+    QToolBar *toolbar_{};
+    QLineEdit *address_{};
+    QLabel *securityLabel_{};
+    QLabel *blockedLabel_{};
+    QLabel *torStatusLabel_{};
+    QNetworkAccessManager *translateNetwork_{};
+    QFrame *translateBar_{};
+    QLabel *translateLabel_{};
+    QPushButton *translateAction_{};
+    QPushButton *translateNever_{};
+    QToolButton *translateButton_{};
+    QToolButton *splitButton_{};
+    QToolButton *readerButton_{};
+    QTimer *sleepTimer_{};
+    QPointer<BrowserTab> offerTab_;
+    QUrl offerPageUrl_;
+    QString offerLanguage_;
+    QStringList translateNeverHosts_;
+    TorManager *tor_{};
+    ExtensionStore *extensions_{};
+    CookieList *cookies_{};
+    PermissionStore *permissions_{};
+    QToolButton *backButton_{};
+    QToolButton *forwardButton_{};
+    QToolButton *reloadButton_{};
+    QToolButton *bookmarkButton_{};
+    QMenu *mainMenu_{};
+    QAction *vaultAction_{};
+    QCompleter *completer_{};
+    QStringListModel *completions_{};
+
+    QStringList closedTabs_;
+    QTimer sessionTimer_;
+    QTimer statsTimer_;
+    bool recordHistory_{false};
+    bool closing_{false};
+};
+
+} // namespace dmu

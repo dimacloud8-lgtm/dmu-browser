@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DMU</string>
+    <string name="policy_json_title">Політика організації (JSON)</string>
+    <string name="policy_json_desc">Політика DMU у форматі policy.json: домашня сторінка, пошук, HTTPS-only, чорний список/allow-list доменів, заборони функцій.</string>
+</resources>

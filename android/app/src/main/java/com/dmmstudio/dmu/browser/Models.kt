@@ -1,0 +1,53 @@
+package com.dmmstudio.dmu.browser
+
+enum class SitePermission(val key: String, val label: String, val androidPermissions: List<String>) {
+    Camera("camera", "Камера", listOf(android.Manifest.permission.CAMERA)),
+    Microphone("microphone", "Мікрофон", listOf(android.Manifest.permission.RECORD_AUDIO)),
+    Location(
+        "geolocation", "Геолокація",
+        listOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION),
+    ),
+    ProtectedMedia("drm", "Захищений вміст (DRM)", emptyList());
+
+    companion object {
+        fun fromKey(key: String): SitePermission? = entries.firstOrNull { it.key == key }
+    }
+}
+
+class PermissionPrompt(
+    val origin: String,
+    val permissions: List<SitePermission>,
+    val canRemember: Boolean,
+    val resolve: (allow: Boolean, remember: Boolean) -> Unit,
+)
+
+class JsDialogRequest(
+    val kind: Kind,
+    val origin: String,
+    val message: String,
+    val defaultValue: String,
+    val confirm: (String?) -> Unit,
+    val cancel: () -> Unit,
+) {
+    enum class Kind { Alert, Confirm, Prompt }
+}
+
+class DownloadRequest(
+    val url: String,
+    val fileName: String,
+    val mimeType: String,
+    val userAgent: String,
+    val mode: TabMode,
+    val dangerous: Boolean,
+)
+
+class LinkMenu(val url: String?, val imageUrl: String?, val mode: TabMode)
+
+enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions }
+
+/** Result of the navigation policy check, shared by address-bar loads and WebView callbacks. */
+sealed interface Nav {
+    data object Proceed : Nav
+    data object Consumed : Nav
+    data class Redirect(val url: String) : Nav
+}

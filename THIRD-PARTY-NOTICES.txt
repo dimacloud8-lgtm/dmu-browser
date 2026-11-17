@@ -1,0 +1,19 @@
+﻿Сторонні компоненти DMU Browser
+================================
+
+Qt 6 (Qt Widgets, Qt WebEngine, Qt Network, ...)
+  Ліцензія: LGPLv3 / GPLv3 / комерційна (The Qt Company). https://www.qt.io/licensing/
+  Qt подається як динамічні бібліотеки (DLL). Для відповідності LGPLv3 збережіть
+  повідомлення про авторські права та надайте користувачеві змогу замінити Qt.
+
+Chromium (у складі Qt WebEngine)
+  Ліцензії: BSD-подібні та інші, перелік — у сторінці chrome://credits рушія
+  та у документації Qt WebEngine Licensing.
+
+Tor (необов'язково, вбудований у збірку Tor Expert Bundle)
+  Ліцензія: BSD 3-Clause. https://www.torproject.org/
+
+Microsoft Visual C++ Runtime (app-local DLL)
+  Розповсюджується згідно з умовами Microsoft Visual Studio Redistributable.
+
+Перед комерційним розповсюдженням проведіть власну юридичну перевірку ліцензій.

@@ -1,0 +1,35 @@
+<!doctype html><html lang="{{LANG}}"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{--bg:{{BG}};--fg:{{FG}};--muted:{{MUTED}};--accent:{{ACCENT}};--size:20px;--font:Georgia,'Times New Roman',serif}
+body.sepia{--bg:#f4ecd8;--fg:#433422;--muted:#7a6a55}
+body.dark{--bg:#16181c;--fg:#e1e3e6;--muted:#8c9199}
+body.sans{--font:'Segoe UI',system-ui,Arial,sans-serif}
+html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--size)/1.7 var(--font)}
+.bar{position:sticky;top:0;display:flex;gap:6px;align-items:center;justify-content:center;padding:8px;background:var(--bg);border-bottom:1px solid var(--muted);font:14px system-ui,sans-serif;z-index:2}
+.bar button{padding:4px 10px;border:1px solid var(--muted);border-radius:6px;background:transparent;color:var(--fg);cursor:pointer}
+.bar a{color:var(--accent)}
+main{max-width:720px;margin:0 auto;padding:28px 20px 80px}
+h1{font-size:1.7em;line-height:1.25;margin:.2em 0 .3em}
+.meta{color:var(--muted);font:14px system-ui,sans-serif;margin-bottom:1.6em}
+h2,h3,h4{line-height:1.3;margin:1.6em 0 .5em}
+p,li{overflow-wrap:anywhere}a{color:var(--accent)}
+img{max-width:100%;height:auto;border-radius:6px}figure{margin:1.4em 0}figcaption{color:var(--muted);font:14px system-ui,sans-serif}
+blockquote{margin:1.2em 0;padding-left:1em;border-left:3px solid var(--accent);color:var(--muted)}
+pre{overflow:auto;padding:12px;background:rgba(127,127,127,.15);border-radius:6px;font-size:.8em}
+</style>
+<div class="bar"><button id="smaller" title="Менший шрифт">A−</button><button id="bigger" title="Більший шрифт">A+</button>
+<button id="font" title="Шрифт">Aa</button><button id="theme" title="Тема">◐</button> {{ORIGINAL}}</div>
+<main><h1>{{TITLE}}</h1><div class="meta">{{META}}</div>{{BODY}}</main>
+<script>
+(function(){var s=20,t=['','sepia','dark'],i={{DARK_INDEX}},b=document.body;
+function sz(d){s=Math.max(14,Math.min(34,s+d));document.documentElement.style.setProperty('--size',s+'px')}
+function th(){b.className=(t[i]||'')+(b.classList.contains('sans')?' sans':'')}
+smaller.onclick=function(){sz(-2)};bigger.onclick=function(){sz(2)};
+font.onclick=function(){b.classList.toggle('sans')};
+theme.onclick=function(){i=i+1;if(i>2)i=0;var sans=b.classList.contains('sans');b.className=t[i]||'';if(sans)b.classList.add('sans')};
+th();})();
+</script></html>

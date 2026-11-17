@@ -1,0 +1,45 @@
+#pragma once
+
+#include "policy.h"
+
+#include <QString>
+#include <QStringList>
+
+namespace dmu {
+
+struct Settings {
+    QString homepage;  // empty => built-in start page
+    QString searchEngine{QStringLiteral("https://www.google.com.ua/search?q={query}")};
+    bool httpsOnly{true};
+    QStringList httpsExceptions;  // hosts that may stay on plain HTTP
+    bool sendGpc{true};           // Sec-GPC + DNT
+    bool blockTrackers{true};
+    bool blockThirdPartyCookies{true};
+    bool restoreSession{true};
+    bool askDownloadLocation{false};
+    bool clearDataOnExit{false};
+    bool webglEnabled{true};
+    QString translateTarget{QStringLiteral("uk")};  // language pages are translated into
+    bool translateOffer{true};                      // suggest translating foreign pages
+    bool extensionsEnabled{true};
+    bool sleepingTabs{true};       // freeze / discard background tabs after a while
+    int sleepAfterMinutes{10};     // 1..240
+    // Appearance
+    QString themeMode{QStringLiteral("system")};   // system | light | dark
+    QString accentColor{QStringLiteral("#2f6df6")};  // #RRGGBB
+    QString backgroundImage;                       // copy inside the profile; empty = none
+    bool accentFromImage{false};                   // take the accent from the image
+};
+
+Settings loadSettings(const QString &path);
+bool saveSettings(const QString &path, const Settings &settings);
+
+// Policy values always win over user values.
+Settings applyPolicy(Settings settings, const Policy &policy);
+
+// Edited settings minus policy-controlled fields (restored from `user`), so
+// policy values are never written into the user's own settings file.
+Settings withoutPolicyFields(Settings edited, const Settings &user,
+                             const Policy &policy);
+
+} // namespace dmu
