@@ -140,6 +140,7 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             Overlay.Offline -> OfflineScreen(vm)
             Overlay.Gestures -> GesturesScreen(vm)
             Overlay.Downloads -> DownloadsScreen(vm)
+            Overlay.Assistant -> AssistantScreen(vm, settings)
             else -> BrowserChrome(vm, settings)
         }
     }
@@ -303,6 +304,7 @@ private fun ChromeMenu(vm: BrowserViewModel, tab: TabState, expanded: Boolean, d
         add(item("Історія", vm.policy.allowHistory) { vm.overlay = Overlay.History })
         add(item("Завантаження", vm.policy.allowDownloads) { vm.openDownloads() })
         add(item("Пошук на сторінці", hasPage) { vm.findVisible = true })
+        add(item("AI-асистент", hasPage && tab.mode != TabMode.Tor) { vm.openAssistant(tab) })
         add(item(if (vm.speech.isActive) "Зупинити озвучення" else "Озвучити сторінку", hasPage && tab.mode != TabMode.Tor) { vm.toggleSpeech(tab) })
         add(item(if (vm.videoBarVisible) "Сховати панель відео" else "Панель відео", hasPage) { vm.videoBarVisible = !vm.videoBarVisible })
         add(item(if (tab.readerActive) "Вийти з режиму читання" else "Режим читання", hasPage) { vm.toggleReader(tab) })

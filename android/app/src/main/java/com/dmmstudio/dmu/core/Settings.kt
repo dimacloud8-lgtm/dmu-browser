@@ -45,6 +45,8 @@ data class Settings(
     val videoGestures: Boolean = true,               // brightness / volume / seek swipes in fullscreen
     val videoPip: Boolean = true,                    // picture-in-picture when leaving the app during fullscreen video
     val videoBackground: Boolean = true,             // keep audio playing when the app is backgrounded
+    val aiModel: String = AiModels.DEFAULT,          // Claude model id used by the page assistant
+    val aiConsent: Boolean = false,                  // user agreed that page text is sent to the Anthropic API
 ) {
     fun downloadConfig() = DownloadConfig(downloadParts, downloadConcurrent, downloadLimitKbps, downloadAutoSort).normalized()
 
@@ -65,6 +67,7 @@ data class Settings(
             "ttsRate" to ttsRate, "ttsPitch" to ttsPitch, "ttsVoice" to ttsVoice,
             "videoRate" to videoRate, "videoAutoFullscreen" to videoAutoFullscreen, "videoGestures" to videoGestures,
             "videoPip" to videoPip, "videoBackground" to videoBackground,
+            "aiModel" to aiModel, "aiConsent" to aiConsent,
         )
     )
 
@@ -120,6 +123,8 @@ data class Settings(
                 videoGestures = o["videoGestures"].asBool(d.videoGestures),
                 videoPip = o["videoPip"].asBool(d.videoPip),
                 videoBackground = o["videoBackground"].asBool(d.videoBackground),
+                aiModel = AiModels.normalize(o["aiModel"].asString(d.aiModel)),
+                aiConsent = o["aiConsent"].asBool(d.aiConsent),
             )
         }
     }

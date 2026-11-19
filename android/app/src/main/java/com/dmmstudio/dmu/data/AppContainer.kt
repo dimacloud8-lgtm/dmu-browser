@@ -45,6 +45,8 @@ class AppContainer(context: Context) {
     val offlineFile = File(profileDir, "offline.json")
     val offlineDir = File(profileDir, "offline")
     val vault = PasswordVault(File(profileDir, "vault.bin"))
+    val aiKey = AiKeyStore(File(profileDir, "ai_key.bin"))
+    val ai = AiClient()
     val downloads = DownloadEngine(
         context.applicationContext, File(profileDir, "downloads.json"), File(profileDir, "downloads"),
         config = { settings.effective.value.downloadConfig() },

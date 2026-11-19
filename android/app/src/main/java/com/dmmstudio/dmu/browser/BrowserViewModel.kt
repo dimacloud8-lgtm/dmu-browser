@@ -48,6 +48,13 @@ import androidx.webkit.WebViewFeature
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dmmstudio.dmu.DmuApplication
+import com.dmmstudio.dmu.core.AiKey
+import com.dmmstudio.dmu.core.AiMessage
+import com.dmmstudio.dmu.core.AiMode
+import com.dmmstudio.dmu.core.AiModels
+import com.dmmstudio.dmu.core.AiPage
+import com.dmmstudio.dmu.core.AiPrompts
+import com.dmmstudio.dmu.core.AiThrottle
 import com.dmmstudio.dmu.core.AuditEntry
 import com.dmmstudio.dmu.core.AuditReport
 import com.dmmstudio.dmu.core.FileUtils
@@ -343,6 +350,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun destroyWebView(tab: TabState) {
         val wv = tab.webView ?: return
         if (speechTab === tab) { speech.stop(); speechTab = null }
+        if (aiTab === tab) { resetAssistant(); aiTab = null }
         if (backgroundTab === tab) stopBackgroundPlayback(pause = false)
         tab.webView = null
         try {
@@ -1902,6 +1910,144 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         fillChoices = null
         container.vault.forget()
+    }
+
+    // ---------- AI-асистент ----------
+
+    val aiTurns = androidx.compose.runtime.mutableStateListOf<AiTurn>()
+    var aiPage by mutableStateOf<AiPage?>(null)
+        private set
+    var aiBusy by mutableStateOf(false)
+        private set
+    var aiNote by mutableStateOf("")
+        private set
+    var aiHasKey by mutableStateOf(false)
+        private set
+    private val aiHistory = mutableListOf<AiMessage>()
+    private var aiTab: TabState? = null
+    private var aiLastMs = 0L
+
+    fun openAssistant(tab: TabState) {
+        if (tab.mode == TabMode.Tor) return toast("AI-асистент вимкнено в Tor-вкладках: текст сторінки було б надіслано стороннім сервісам")
+        aiHasKey = container.aiKey.has
+        if (aiTab?.id != tab.id || aiPage?.url != tab.url) resetAssistant()
+        aiTab = tab
+        aiNote = ""
+        overlay = Overlay.Assistant
+    }
+
+    fun closeAssistant() {
+        container.ai.cancel()
+        aiBusy = false
+        overlay = Overlay.None
+    }
+
+    fun resetAssistant() {
+        container.ai.cancel()
+        aiBusy = false
+        aiHistory.clear()
+        aiTurns.clear()
+        aiPage = null
+        aiNote = ""
+    }
+
+    fun aiGrantConsent(granted: Boolean) = updateSettings { it.copy(aiConsent = granted) }
+
+    fun aiSetModel(id: String) = updateSettings { it.copy(aiModel = AiModels.normalize(id)) }
+
+    fun aiSaveKey(raw: String): Boolean {
+        val key = AiKey.normalize(raw)
+        if (!AiKey.looksValid(key)) {
+            toast("Невірний формат ключа: очікується рядок, що починається з sk-ant-")
+            return false
+        }
+        return try {
+            container.aiKey.set(key)
+            aiHasKey = true
+            true
+        } catch (e: Exception) {
+            toast("Не вдалося безпечно зберегти ключ")
+            false
+        }
+    }
+
+    fun aiRemoveKey() {
+        resetAssistant()
+        container.aiKey.clear()
+        aiHasKey = false
+    }
+
+    fun aiCancel() {
+        container.ai.cancel()
+        aiBusy = false
+    }
+
+    /** Режим [mode] для відкритої сторінки; для [AiMode.Ask] після першої відповіді — продовження діалогу. */
+    fun aiRun(mode: AiMode, question: String = "") {
+        val tab = aiTab ?: return
+        if (aiBusy || !settings.aiConsent) return
+        val key = container.aiKey.get() ?: run { aiHasKey = false; return }
+        val now = SystemClock.elapsedRealtime()
+        if (!AiThrottle.allowed(aiLastMs, now)) return
+        aiLastMs = now
+        aiNote = ""
+        aiBusy = true
+        val label = if (mode == AiMode.Ask) question.trim().take(AiPrompts.MAX_QUESTION_CHARS) else mode.label
+        if (mode == AiMode.Ask && aiHistory.isNotEmpty()) {
+            aiHistory += AiPrompts.followUp(question)
+            startAiRequest(label, key)
+            return
+        }
+        collectAiPage(tab) { page ->
+            if (page == null || page.text.isBlank()) {
+                aiBusy = false
+                aiNote = "Не вдалося отримати текст сторінки"
+                return@collectAiPage
+            }
+            aiPage = page
+            aiHistory.clear()
+            aiTurns.clear()
+            aiHistory += AiPrompts.firstMessage(mode, page, question)
+            startAiRequest(label, key)
+        }
+    }
+
+    private fun collectAiPage(tab: TabState, done: (AiPage?) -> Unit) {
+        val wv = tab.webView ?: return done(null)
+        val script = Translate.fillScript(
+            asset("js/ai_collect.js"),
+            mapOf("MAX_CHARS" to AiPrompts.MAX_PAGE_CHARS, "MAX_SELECTION" to AiPrompts.MAX_SELECTION_CHARS),
+        )
+        wv.evaluateJavascript(script) { raw ->
+            val obj = (Json.parseOrNull(raw ?: "null") as? String)?.let(Json::parseOrNull).asObject()
+            done(obj?.let { AiPage(it["title"].asString().ifBlank { tab.title }, tab.url, it["text"].asString(), it["selection"].asString()) })
+        }
+    }
+
+    private fun startAiRequest(label: String, key: String) {
+        aiTurns += AiTurn(label, "")
+        val index = aiTurns.lastIndex
+        val body = AiPrompts.requestJson(settings.aiModel, AiPrompts.trimHistory(aiHistory))
+        val answer = StringBuilder()
+        container.ai.stream(
+            key, body,
+            onText = { chunk ->
+                answer.append(chunk)
+                aiTurns[index] = aiTurns[index].copy(answer = answer.toString())
+            },
+            onFinish = { result ->
+                aiBusy = false
+                if (result.ok && answer.isNotBlank()) {
+                    aiHistory += AiMessage("assistant", answer.toString())
+                    if (result.truncated) aiNote = "Відповідь обрізано через ліміт довжини"
+                } else {
+                    aiTurns[index] = aiTurns[index].copy(failed = true, answer = answer.toString())
+                    aiNote = if (result.ok) "Порожня відповідь моделі" else result.message
+                    // Непарне «user»-повідомлення прибираємо, щоб повтор не порушив чергування ролей.
+                    if (aiHistory.lastOrNull()?.role == "user") aiHistory.removeAt(aiHistory.lastIndex)
+                }
+            },
+        )
     }
 
     // ---------- Smart Video Player ----------
