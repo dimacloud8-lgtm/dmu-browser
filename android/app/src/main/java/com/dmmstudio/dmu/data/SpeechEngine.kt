@@ -59,7 +59,7 @@ class SpeechEngine(
     fun start(pageTitle: String, pageLang: String, paragraphs: List<String>, fromPara: Int = 0) {
         stopInternal(notify = false)
         items = SpeechPlan.build(paragraphs)
-        if (items.isEmpty()) { error = "На сторінці немає тексту для озвучення"; setMode(Mode.Idle); return }
+        if (items.isEmpty()) { error = "На сторінці немає тексту для озвучення"; changeMode(Mode.Idle); return }
         title = pageTitle
         lang = pageLang
         count = items.size
@@ -67,7 +67,7 @@ class SpeechEngine(
         lastPara = -1
         error = ""
         generation++
-        setMode(Mode.Loading)
+        changeMode(Mode.Loading)
         ensureEngine { speakCurrent() }
     }
 
@@ -75,13 +75,13 @@ class SpeechEngine(
         if (mode != Mode.Playing) return
         generation++
         tts?.stop()
-        setMode(Mode.Paused)
+        changeMode(Mode.Paused)
     }
 
     fun resume() {
         if (mode != Mode.Paused) return
         generation++
-        setMode(Mode.Playing)
+        changeMode(Mode.Playing)
         speakCurrent()
     }
 
@@ -125,7 +125,7 @@ class SpeechEngine(
         if (mode == Mode.Playing) speakCurrent() else onParagraph?.invoke(currentParagraph)
     }
 
-    private fun setMode(newMode: Mode) {
+    private fun changeMode(newMode: Mode) {
         mode = newMode
         val active = newMode != Mode.Idle
         if (active != wasActive) { wasActive = active; onActiveChanged(active) }
@@ -136,7 +136,7 @@ class SpeechEngine(
         tts?.stop()
         val had = mode != Mode.Idle
         pending = null
-        setMode(Mode.Idle)
+        changeMode(Mode.Idle)
         if (notify && had) onEnded?.invoke()
     }
 
@@ -190,7 +190,7 @@ class SpeechEngine(
         configureVoice()
         engine.setSpeechRate(SpeechRate.toFactor(rate()))
         engine.setPitch(pitch().coerceIn(50, 200) / 100f)
-        setMode(Mode.Playing)
+        changeMode(Mode.Playing)
         if (item.para != lastPara) {
             lastPara = item.para
             onParagraph?.invoke(item.para)
