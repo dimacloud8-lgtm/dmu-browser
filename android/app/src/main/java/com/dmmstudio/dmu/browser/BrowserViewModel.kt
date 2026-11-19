@@ -595,7 +595,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var gestureConfig by mutableStateOf(GestureConfig.DEFAULT)
         private set
 
-    fun setGestureConfig(config: GestureConfig) {
+    fun updateGestureConfig(config: GestureConfig) {
         gestureConfig = config
         com.dmmstudio.dmu.core.AtomicFile.write(container.gesturesFile, config.toJson())
     }

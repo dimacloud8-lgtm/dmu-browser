@@ -82,11 +82,11 @@ fun GesturesScreen(vm: BrowserViewModel) {
     val config = vm.gestureConfig
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Жести", onBack = { vm.overlay = Overlay.None }) {
-            TextButton(onClick = { vm.setGestureConfig(GestureConfig.DEFAULT) }) { Text("Скинути") }
+            TextButton(onClick = { vm.updateGestureConfig(GestureConfig.DEFAULT) }) { Text("Скинути") }
         }
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Жести навігації", Modifier.weight(1f))
-            Switch(config.enabled, { vm.setGestureConfig(config.copy(enabled = it)) })
+            Switch(config.enabled, { vm.updateGestureConfig(config.copy(enabled = it)) })
         }
         Text(
             "Свайпи працюють на нижній панелі та на смузі під адресним рядком, щоб не заважати прокрутці сторінок.",
@@ -100,7 +100,7 @@ fun GesturesScreen(vm: BrowserViewModel) {
                     TextButton(onClick = { open = true }, enabled = config.enabled) { Text(actionLabels.getValue(config.bindings.getValue(kind))) }
                     DropdownMenu(open, { open = false }) {
                         GestureAction.entries.forEach { a ->
-                            DropdownMenuItem(text = { Text(actionLabels.getValue(a)) }, onClick = { open = false; vm.setGestureConfig(config.with(kind, a)) })
+                            DropdownMenuItem(text = { Text(actionLabels.getValue(a)) }, onClick = { open = false; vm.updateGestureConfig(config.with(kind, a)) })
                         }
                     }
                 }

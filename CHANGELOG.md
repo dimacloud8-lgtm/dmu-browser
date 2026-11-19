@@ -1,3 +1,8 @@
+# Зміни v0.16.1
+
+## Виправлено
+- Збірка Android: конфлікт JVM-сигнатури `setGestureConfig` у `BrowserViewModel` (властивість `gestureConfig` з `private set` і однойменна функція). Функцію перейменовано на `updateGestureConfig`, виклики в `GestureNav.kt` оновлено.
+
 # Зміни v0.16.0 — пакет «Вкладки і офлайн»
 
 ## Нове (Android і .exe)
