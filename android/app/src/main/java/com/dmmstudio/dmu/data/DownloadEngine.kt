@@ -263,7 +263,7 @@ class DownloadEngine(
 
         private fun downloadRanged(task: DownloadTask, info: DownloadRequestInfo?, part: File) {
             RandomAccessFile(part, "rw").use { it.setLength(task.total) }
-            val done = AtomicLongArray(task.chunks.size) { task.chunks[it].done }
+            val done = AtomicLongArray(LongArray(task.chunks.size) { task.chunks[it].done })
             val failure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
             val pending = task.chunks.indices.filter { !task.chunks[it].finished }
             val latch = CountDownLatch(pending.size)
