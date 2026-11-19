@@ -37,6 +37,14 @@ data class Settings(
     val downloadConcurrent: Int = 3,                 // 1..5 files at once
     val downloadLimitKbps: Int = 0,                  // 0 = unlimited
     val downloadAutoSort: Boolean = true,            // sort finished files into category folders
+    val ttsRate: Int = 100,                          // text-to-speech speed, % (50..300)
+    val ttsPitch: Int = 100,                         // pitch, % (50..200)
+    val ttsVoice: String = "",                       // voice name; empty = system default for the page language
+    val videoRate: Int = 100,                        // remembered playback speed, % (50..300)
+    val videoAutoFullscreen: Boolean = false,        // enter fullscreen when the user starts a video
+    val videoGestures: Boolean = true,               // brightness / volume / seek swipes in fullscreen
+    val videoPip: Boolean = true,                    // picture-in-picture when leaving the app during fullscreen video
+    val videoBackground: Boolean = true,             // keep audio playing when the app is backgrounded
 ) {
     fun downloadConfig() = DownloadConfig(downloadParts, downloadConcurrent, downloadLimitKbps, downloadAutoSort).normalized()
 
@@ -54,6 +62,9 @@ data class Settings(
             "approximateLocation" to approximateLocation, "permissionAutoRevokeDays" to permissionAutoRevokeDays,
             "downloadParts" to downloadParts, "downloadConcurrent" to downloadConcurrent,
             "downloadLimitKbps" to downloadLimitKbps, "downloadAutoSort" to downloadAutoSort,
+            "ttsRate" to ttsRate, "ttsPitch" to ttsPitch, "ttsVoice" to ttsVoice,
+            "videoRate" to videoRate, "videoAutoFullscreen" to videoAutoFullscreen, "videoGestures" to videoGestures,
+            "videoPip" to videoPip, "videoBackground" to videoBackground,
         )
     )
 
@@ -101,6 +112,14 @@ data class Settings(
                 downloadConcurrent = o["downloadConcurrent"].asInt(d.downloadConcurrent).coerceIn(1, DownloadConfig.MAX_CONCURRENT),
                 downloadLimitKbps = o["downloadLimitKbps"].asInt(d.downloadLimitKbps).coerceIn(0, DownloadConfig.MAX_LIMIT_KBPS),
                 downloadAutoSort = o["downloadAutoSort"].asBool(d.downloadAutoSort),
+                ttsRate = o["ttsRate"].asInt(d.ttsRate).coerceIn(SpeechRate.MIN, SpeechRate.MAX),
+                ttsPitch = o["ttsPitch"].asInt(d.ttsPitch).coerceIn(50, 200),
+                ttsVoice = o["ttsVoice"].asString(d.ttsVoice).take(120),
+                videoRate = o["videoRate"].asInt(d.videoRate).coerceIn(SpeechRate.MIN, SpeechRate.MAX),
+                videoAutoFullscreen = o["videoAutoFullscreen"].asBool(d.videoAutoFullscreen),
+                videoGestures = o["videoGestures"].asBool(d.videoGestures),
+                videoPip = o["videoPip"].asBool(d.videoPip),
+                videoBackground = o["videoBackground"].asBool(d.videoBackground),
             )
         }
     }

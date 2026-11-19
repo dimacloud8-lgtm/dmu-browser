@@ -201,13 +201,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         contextWrappers.forEach { it.setBaseContext(app) }
     }
 
-    fun onForeground(foreground: Boolean) {
-        val current = selected?.webView
-        if (foreground) current?.onResume() else {
-            current?.onPause()
-            lockVault()
-            CookieManager.getInstance().flush()
-            saveSession()
+    /** [keepPage] = true, коли застосунок згорнуто в PiP: сторінку не зупиняємо, відео має йти далі. */
+    fun onForeground(foreground: Boolean, keepPage: Boolean = false) {
+        isForeground = foreground
+        val current = selected
+        if (foreground) {
+            stopBackgroundPlayback(pause = false)
+            current?.webView?.onResume()
+            return
+        }
+        lockVault()
+        CookieManager.getInstance().flush()
+        saveSession()
+        val tab = current ?: return
+        val wv = tab.webView ?: return
+        when {
+            keepPage -> Unit
+            settings.videoBackground -> wv.evaluateJavascript(MEDIA_PLAYING_JS) { raw ->
+                if (isForeground) return@evaluateJavascript
+                if (raw == "true") startBackgroundPlayback(tab) else wv.onPause()
+            }
+            else -> wv.onPause()
         }
     }
 
@@ -328,6 +342,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun destroyWebView(tab: TabState) {
         val wv = tab.webView ?: return
+        if (speechTab === tab) { speech.stop(); speechTab = null }
+        if (backgroundTab === tab) stopBackgroundPlayback(pause = false)
         tab.webView = null
         try {
             wv.stopLoading()
@@ -1888,11 +1904,150 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         container.vault.forget()
     }
 
+    // ---------- Smart Video Player ----------
+
+    var videoBarVisible by mutableStateOf(false)
+    var inPip by mutableStateOf(false)
+    /** Виставляється перед входом у PiP, бо onPause активності приходить раніше за зміну режиму. */
+    var pipRequested = false
+
+    private var isForeground = true
+    private var backgroundTab: TabState? = null
+    private var idlePolls = 0
+    private val mediaHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private val mediaPoll = object : Runnable {
+        override fun run() {
+            val tab = backgroundTab ?: return
+            val wv = tab.webView ?: return stopBackgroundPlayback(pause = false)
+            wv.evaluateJavascript(MEDIA_PLAYING_JS) { raw ->
+                if (backgroundTab !== tab) return@evaluateJavascript
+                idlePolls = if (raw == "true") 0 else idlePolls + 1
+                if (idlePolls >= 2) stopBackgroundPlayback(pause = true) else mediaHandler.postDelayed(this, 3_000)
+            }
+        }
+    }
+
+    private fun startBackgroundPlayback(tab: TabState) {
+        backgroundTab = tab
+        idlePolls = 0
+        container.stopBackgroundMedia = { mediaHandler.post { stopBackgroundPlayback(pause = true) } }
+        com.dmmstudio.dmu.data.MediaPlaybackService.start(app, tab.title)
+        mediaHandler.postDelayed(mediaPoll, 3_000)
+    }
+
+    /** [pause] = true: зупинити відтворення й призупинити сторінку (застосунок у фоні). */
+    private fun stopBackgroundPlayback(pause: Boolean) {
+        val tab = backgroundTab ?: return
+        backgroundTab = null
+        mediaHandler.removeCallbacks(mediaPoll)
+        container.stopBackgroundMedia = null
+        com.dmmstudio.dmu.data.MediaPlaybackService.stop(app)
+        if (pause && !isForeground) {
+            tab.webView?.evaluateJavascript(PAUSE_MEDIA_JS, null)
+            tab.webView?.onPause()
+        }
+    }
+
+    private fun videoCommand(script: String) { selected?.webView?.evaluateJavascript(script, null) }
+
+    fun seekVideo(seconds: Int) = videoCommand("window.__dmuVideo&&window.__dmuVideo.seek($seconds)")
+
+    fun toggleVideoPlayback() = videoCommand("window.__dmuVideo&&window.__dmuVideo.toggle()")
+
+    /** Передає швидкість і режим автоповного екрана всім відкритим сторінкам. */
+    fun applyVideoSettings() {
+        val s = settings
+        val rate = String.format(java.util.Locale.US, "%.2f", s.videoRate / 100f)
+        val js = "window.__dmuVideo&&window.__dmuVideo.configure(${s.videoAutoFullscreen},$rate)"
+        tabs.forEach { it.webView?.evaluateJavascript(js, null) }
+    }
+
+    fun changeVideoRate(delta: Int) {
+        updateSettings { it.copy(videoRate = com.dmmstudio.dmu.core.SpeechRate.step(it.videoRate, delta)) }
+        applyVideoSettings()
+    }
+
+    fun toggleVideoAutoFullscreen() {
+        updateSettings { it.copy(videoAutoFullscreen = !it.videoAutoFullscreen) }
+        applyVideoSettings()
+    }
+
+    fun toggleVideoGestures() = updateSettings { it.copy(videoGestures = !it.videoGestures) }
+    fun toggleVideoPip() = updateSettings { it.copy(videoPip = !it.videoPip) }
+    fun toggleVideoBackground() = updateSettings { it.copy(videoBackground = !it.videoBackground) }
+
+    // ---------- Text-to-Speech ----------
+
+    val speech get() = container.speech
+    private var speechTab: TabState? = null
+    private var speechUrl = ""
+
+    fun toggleSpeech(tab: TabState) {
+        if (speech.isActive && speechTab === tab) stopSpeech() else startSpeech(tab)
+    }
+
+    private fun startSpeech(tab: TabState) {
+        val wv = tab.webView ?: return
+        if (tab.mode == TabMode.Tor) return toast("Озвучення вимкнено в Tor-вкладках: системний синтезатор може використовувати мережу")
+        stopSpeech()
+        val script = Translate.fillScript(
+            asset("js/tts_collect.js"),
+            mapOf("MAX_PARAS" to com.dmmstudio.dmu.core.SpeechPlan.MAX_PARAGRAPHS, "MAX_CHARS" to com.dmmstudio.dmu.core.SpeechPlan.MAX_CHARS),
+        )
+        ensureNotificationPermission {
+            wv.evaluateJavascript(script) { raw ->
+                val obj = (Json.parseOrNull(raw ?: "null") as? String)?.let(Json::parseOrNull).asObject()
+                val paragraphs = obj?.get("paras").asList().orEmpty().map { it.asString() }
+                if (paragraphs.isEmpty()) return@evaluateJavascript toast("На сторінці немає тексту для озвучення")
+                speechTab = tab
+                speechUrl = tab.url
+                speech.onParagraph = { paragraph -> highlightSpeech(paragraph) }
+                speech.onEnded = {
+                    clearSpeechHighlight()
+                    speech.error.takeIf { it.isNotEmpty() }?.let { toast(it) }
+                }
+                speech.start(obj?.get("title").asString().ifBlank { tab.title }, obj?.get("lang").asString(), paragraphs)
+                if (!speech.isActive && speech.error.isNotEmpty()) toast(speech.error)
+            }
+        }
+    }
+
+    fun stopSpeech() = speech.stop()
+
+    private fun highlightSpeech(paragraph: Int) {
+        val tab = speechTab ?: return
+        val wv = tab.webView
+        if (wv == null || tab.url != speechUrl) return stopSpeech()   // сторінка змінилася
+        wv.evaluateJavascript("window.__dmuTts&&window.__dmuTts.hl($paragraph)", null)
+    }
+
+    private fun clearSpeechHighlight() {
+        speechTab?.webView?.evaluateJavascript("window.__dmuTts&&window.__dmuTts.clear()", null)
+    }
+
+    fun changeSpeechRate(delta: Int) {
+        updateSettings { it.copy(ttsRate = com.dmmstudio.dmu.core.SpeechRate.step(it.ttsRate, delta)) }
+        speech.applySettings()
+    }
+
+    fun chooseSpeechVoice(name: String) {
+        updateSettings { it.copy(ttsVoice = name) }
+        speech.applySettings()
+    }
+
     override fun onCleared() {
+        stopBackgroundPlayback(pause = false)
         tabs.toList().forEach { destroyWebView(it) }
         super.onCleared()
     }
 }
+
+private const val MEDIA_PLAYING_JS =
+    "(function(){var m=document.querySelectorAll('video,audio');for(var i=0;i<m.length;i++){if(!m[i].paused&&!m[i].ended&&m[i].readyState>2)return true;}return false;})()"
+
+private const val PAUSE_MEDIA_JS =
+    "(function(){document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(e){}});})()"
 
 private object AtomicFileRead {
     fun text(file: java.io.File): String? = com.dmmstudio.dmu.core.AtomicFile.read(file)

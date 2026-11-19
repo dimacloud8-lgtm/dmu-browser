@@ -50,6 +50,14 @@ class AppContainer(context: Context) {
         config = { settings.effective.value.downloadConfig() },
         onActiveChanged = { active -> if (active) DownloadService.start(context.applicationContext) },
     )
+    /** Встановлюється ViewModel на час фонового відтворення; викликається кнопкою «Зупинити» у сповіщенні. */
+    @Volatile var stopBackgroundMedia: (() -> Unit)? = null
+
+    val speech = SpeechEngine(
+        context.applicationContext,
+        rate = { settings.effective.value.ttsRate }, pitch = { settings.effective.value.ttsPitch }, voiceName = { settings.effective.value.ttsVoice },
+        onActiveChanged = { active -> if (active) SpeechService.start(context.applicationContext) },
+    )
 }
 
 /** Policy comes from Android managed configuration (key `policy_json`). Invalid policy => fail closed. */

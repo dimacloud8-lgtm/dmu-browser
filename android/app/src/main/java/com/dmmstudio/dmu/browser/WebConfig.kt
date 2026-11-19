@@ -120,10 +120,22 @@ object WebConfig {
                 if (mode == TabMode.Tor) append(NO_WEBRTC_SCRIPT)
                 if (settings.forceZoom) append(FORCE_ZOOM_SCRIPT)
                 if (settings.fingerprintProtection || settings.approximateLocation) append(shieldScript(context, settings))
+                append("\n;").append(videoScript(context, settings))
             }
             if (script.isNotEmpty()) WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
         }
         return webView
+    }
+
+    private var videoTemplate: String? = null
+
+    /** Керування відео: швидкість, перемотування, авто-повноекранний режим (assets/js/video_player.js). */
+    fun videoScript(context: Context, settings: Settings): String {
+        val template = videoTemplate ?: context.assets.open("js/video_player.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            .also { videoTemplate = it }
+        return template
+            .replace("__AUTO__", settings.videoAutoFullscreen.toString())
+            .replace("__RATE__", String.format(java.util.Locale.US, "%.2f", settings.videoRate / 100f))
     }
 
     private var shieldTemplate: String? = null

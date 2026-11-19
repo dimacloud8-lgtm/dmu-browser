@@ -108,11 +108,14 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
     if (fullscreen != null) {
         AndroidView(
             factory = { ctx ->
-                FrameLayout(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.BLACK)
+                VideoGestureLayout(ctx, onSeek = { seconds -> vm.seekVideo(seconds) }, onPip = { enterPictureInPicture(activity, vm) }).apply {
                     (fullscreen.parent as? ViewGroup)?.removeView(fullscreen)
-                    addView(fullscreen, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    addView(fullscreen, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 }
+            },
+            update = {
+                it.gesturesEnabled = settings.videoGestures
+                it.pipVisible = settings.videoPip && !vm.inPip
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -156,6 +159,8 @@ private fun BrowserChrome(vm: BrowserViewModel, settings: Settings) {
 
         if (vm.findVisible) FindBar(vm)
         TranslateBar(vm, tab, settings)
+        if (vm.speech.isActive) SpeechBar(vm, settings)
+        if (vm.videoBarVisible) VideoBar(vm, settings)
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -298,6 +303,8 @@ private fun ChromeMenu(vm: BrowserViewModel, tab: TabState, expanded: Boolean, d
         add(item("Історія", vm.policy.allowHistory) { vm.overlay = Overlay.History })
         add(item("Завантаження", vm.policy.allowDownloads) { vm.openDownloads() })
         add(item("Пошук на сторінці", hasPage) { vm.findVisible = true })
+        add(item(if (vm.speech.isActive) "Зупинити озвучення" else "Озвучити сторінку", hasPage && tab.mode != TabMode.Tor) { vm.toggleSpeech(tab) })
+        add(item(if (vm.videoBarVisible) "Сховати панель відео" else "Панель відео", hasPage) { vm.videoBarVisible = !vm.videoBarVisible })
         add(item(if (tab.readerActive) "Вийти з режиму читання" else "Режим читання", hasPage) { vm.toggleReader(tab) })
         add(item(if (tab.translated) "Показати оригінал" else "Перекласти (${vm.settings.translateTarget})", hasPage) {
             if (tab.translated) vm.showOriginal(tab) else vm.translatePage(tab)

@@ -108,8 +108,26 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onPause() {
-        vm.onForeground(false)
+        // У PiP відео має продовжуватися: сторінку не призупиняємо. onPause приходить раніше за зміну режиму,
+        // тому орієнтуємося ще й на прапорець pipRequested.
+        vm.onForeground(false, keepPage = vm.pipRequested || isInPictureInPictureMode)
         super.onPause()
+    }
+
+    /** Під час повноекранного відео вихід із застосунку (Home) переводить його в PiP. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (vm.customView != null && vm.settings.videoPip) enterPictureInPicture(this, vm)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        vm.inPip = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) {
+            vm.pipRequested = false
+            // PiP закрито хрестиком: застосунок не повернувся на екран, тож призупиняємо сторінку.
+            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) vm.onForeground(false)
+        }
     }
 
     override fun onTrimMemory(level: Int) {
