@@ -183,18 +183,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var launchImport: (() -> Unit)? = null
     var requestRuntimePermissions: ((Array<String>, (Boolean) -> Unit) -> Unit)? = null
 
-    init {
-        sweepPermissions()
-        restoreOrStart()
-        viewModelScope.launch {
-            while (true) {
-                delay(60_000)
-                sleepIdleTabs()
-                sweepPermissions()
-            }
-        }
-    }
-
     // ---------- activity binding ----------
 
     fun attachActivity(a: Activity) {
@@ -2186,6 +2174,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         stopBackgroundPlayback(pause = false)
         tabs.toList().forEach { destroyWebView(it) }
         super.onCleared()
+    }
+
+    // Має стояти в кінці класу: усі властивості (mutableStateOf тощо) мусять бути ініціалізовані до запуску.
+    init {
+        sweepPermissions()
+        restoreOrStart()
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000)
+                sleepIdleTabs()
+                sweepPermissions()
+            }
+        }
     }
 }
 
