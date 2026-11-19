@@ -1,2 +1,0 @@
-85f0102d3b4e41743c26251f9452a43f090c34196a85c6d51260c502e75c29ce  DMU-Browser-0.16.1-android-debug.apk
-4b62a1c4ae3680489edddec4f309bb51792a243727afa5d8a7b957d5dcdebc53  DMU-Browser-0.16.1-android.apk
