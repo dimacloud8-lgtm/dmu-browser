@@ -30,6 +30,9 @@ data class Settings(
     val forceZoom: Boolean = true,                   // allow pinch zoom even where the page forbids it
     val offerSavePasswords: Boolean = true,
     val profiles: List<String> = emptyList(),        // extra isolated profiles (names validated by ProfileNames)
+    val fingerprintProtection: Boolean = true,       // farble canvas/audio/WebGL/hardware fingerprints
+    val approximateLocation: Boolean = false,        // coarsen geolocation given to sites
+    val permissionAutoRevokeDays: Int = 30,          // 0 = never; idle "allow" rules are revoked after N days
 ) {
     fun toJson(): String = Json.stringify(
         linkedMapOf(
@@ -41,7 +44,8 @@ data class Settings(
             "sleepAfterMinutes" to sleepAfterMinutes, "themeMode" to themeMode, "accentColor" to accentColor,
             "textZoom" to textZoom, "torSocks" to torSocks, "startBackground" to startBackground,
             "backgroundDim" to backgroundDim, "forceZoom" to forceZoom, "offerSavePasswords" to offerSavePasswords,
-            "profiles" to profiles,
+            "profiles" to profiles, "fingerprintProtection" to fingerprintProtection,
+            "approximateLocation" to approximateLocation, "permissionAutoRevokeDays" to permissionAutoRevokeDays,
         )
     )
 
@@ -82,6 +86,9 @@ data class Settings(
                 forceZoom = o["forceZoom"].asBool(d.forceZoom),
                 offerSavePasswords = o["offerSavePasswords"].asBool(d.offerSavePasswords),
                 profiles = o["profiles"].asList().orEmpty().mapNotNull { (it as? String)?.takeIf(ProfileNames::isValid) }.distinct().take(ProfileNames.MAX),
+                fingerprintProtection = o["fingerprintProtection"].asBool(d.fingerprintProtection),
+                approximateLocation = o["approximateLocation"].asBool(d.approximateLocation),
+                permissionAutoRevokeDays = o["permissionAutoRevokeDays"].asInt(d.permissionAutoRevokeDays).coerceIn(0, 365),
             )
         }
     }

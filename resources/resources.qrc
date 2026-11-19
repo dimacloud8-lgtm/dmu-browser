@@ -1,4 +1,7 @@
 <RCC>
+    <qresource prefix="/js">
+        <file alias="fingerprint.js">js/fingerprint.js</file>
+    </qresource>
     <qresource prefix="/icons">
         <file alias="dmu.png">icons/dmu.png</file>
     </qresource>

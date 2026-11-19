@@ -18,6 +18,10 @@
 #include "ui/cookies_dialog.h"
 #include "data/permission_store.h"
 #include "ui/permissions_dialog.h"
+#include "ui/privacy_dashboard_dialog.h"
+#include "ui/qr_dialog.h"
+#include "privacy/site_utils.h"
+#include "privacy/stats_store.h"
 #include "ui/extensions_dialog.h"
 #include "ui/tab_search_dialog.h"
 #include "net/text_translator.h"
@@ -40,6 +44,7 @@
 #include <QIcon>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -71,6 +76,8 @@
 #include <QWebEngineCookieStore>
 #include <QWebEngineHistory>
 #include <QWebEngineProfile>
+#include <QWebEngineScript>
+#include <QWebEngineScriptCollection>
 #include <QWebEngineSettings>
 #include <QWebEngineView>
 #include <QtWebEngineCore/qtwebenginecoreglobal.h>
@@ -146,6 +153,10 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     permissions_ = new PermissionStore(
         persistentRoot.isEmpty() ? QString() : persistentRoot + "/permissions.json", this);
     prompter_->setStore(permissions_);
+    // Statistics are neither collected in private / Tor windows nor when data is wiped on exit.
+    if (!options_.isEphemeral() && !settings_.clearDataOnExit) {
+        privacyStats_ = new privacy::PrivacyStatsStore(persistentRoot + QStringLiteral("/privacy_stats.json"), this);
+    }
     bookmarks_ = new UrlRecordStore(
         persistentRoot.isEmpty() ? QString() : persistentRoot + "/bookmarks.json", 2000, this);
     history_ = new UrlRecordStore(
@@ -206,6 +217,10 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     connect(&sessionTimer_, &QTimer::timeout, this, &BrowserWindow::saveSession);
 
     applySettings();
+    permissionSweepTimer_.setInterval(60 * 1000);
+    connect(&permissionSweepTimer_, &QTimer::timeout, this, &BrowserWindow::sweepPermissions);
+    permissionSweepTimer_.start();
+    sweepPermissions();
     sleepTimer_ = new QTimer(this);
     sleepTimer_->setInterval(30 * 1000);
     connect(sleepTimer_, &QTimer::timeout, this, &BrowserWindow::checkSleepingTabs);
@@ -214,7 +229,13 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     if (options_.tor) checkTorProxy();
 }
 
-BrowserWindow::~BrowserWindow() { delete zoom_; }
+BrowserWindow::~BrowserWindow()
+{
+    // Chromium's IO thread must not touch the statistics store once it is being destroyed.
+    if (filter_) filter_->setStatsStore(nullptr);
+    if (profile_) profile_->cookieStore()->setCookieFilter({});
+    delete zoom_;
+}
 
 void BrowserWindow::openExternalUrls(const QList<QUrl> &urls)
 {
@@ -253,11 +274,17 @@ void BrowserWindow::setupProfile()
 
     filter_ = new FilterInterceptor(dataRoot_ + QStringLiteral("/filters/hosts.txt"),
                                     policy_.blockedDomains, this);
+    filter_->setStatsStore(privacyStats_);
     profile_->setUrlRequestInterceptor(filter_);
 
     auto flag = blockThirdPartyCookies_;
+    privacy::PrivacyStatsStore *stats = privacyStats_;
     profile_->cookieStore()->setCookieFilter(
-        [flag](const QWebEngineCookieStore::FilterRequest &request) {
+        [flag, stats](const QWebEngineCookieStore::FilterRequest &request) {
+            if (stats && request.thirdParty) {
+                const QString page = privacy::siteOf(request.firstPartyUrl.host(QUrl::EncodeUnicode));
+                if (!page.isEmpty()) stats->noteCookie(page, request.origin.host(QUrl::EncodeUnicode));
+            }
             return !(flag->load() && request.thirdParty);
         });
 
@@ -274,6 +301,40 @@ void BrowserWindow::applySettings()
     downloads_->setConfig({policy_.allowDownloads, settings_.askDownloadLocation});
     updateCompleter();
     applyExtensions();
+    applyShield();
+}
+
+// Fingerprint / geolocation shield: runs at document start in every frame (see resources/js/fingerprint.js).
+void BrowserWindow::applyShield()
+{
+    QWebEngineScriptCollection *collection = profile_->scripts();
+    const QString name = QStringLiteral("dmu-shield");
+    for (const QWebEngineScript &script : collection->toList()) {
+        if (script.name() == name) collection->remove(script);
+    }
+    if (!settings_.fingerprintProtection && !settings_.approximateLocation) return;
+
+    QFile file(QStringLiteral(":/js/fingerprint.js"));
+    if (!file.open(QIODevice::ReadOnly)) return;
+    QString source = QString::fromUtf8(file.readAll());
+    source.replace(QStringLiteral("__FP__"), settings_.fingerprintProtection ? QStringLiteral("true") : QStringLiteral("false"));
+    source.replace(QStringLiteral("__GEO__"), settings_.approximateLocation ? QStringLiteral("true") : QStringLiteral("false"));
+
+    QWebEngineScript script;
+    script.setName(name);
+    script.setSourceCode(source);
+    script.setInjectionPoint(QWebEngineScript::DocumentCreation);
+    script.setWorldId(QWebEngineScript::MainWorld);  // it must replace the page's own APIs
+    script.setRunsOnSubFrames(true);
+    collection->insert(script);
+}
+
+void BrowserWindow::sweepPermissions()
+{
+    const auto revoked = permissions_->sweep(settings_.permissionAutoRevokeDays);
+    if (!revoked.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("Скасовано невикористані дозволи сайтів: %1").arg(revoked.size()), StatusTimeoutMs);
+    }
 }
 
 void BrowserWindow::applyExtensions()
@@ -437,6 +498,8 @@ void BrowserWindow::setupActions()
     add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
     add(createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
     add(createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
+    add(createAction("Панель приватності…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { showPrivacyDashboard(); }));
+    add(createAction("QR-код…", {}, [this] { showQrDialog(); }));
     add(createAction("Дозволи сайтів…", {}, [this] { openPermissions(); }));
     add(createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
     add(createAction("Оформлення…", {}, [this] { openAppearance(); }));
@@ -544,6 +607,7 @@ BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startP
     services.profile = profile_;
     services.policy = &policy_;
     services.prompter = prompter_;
+    services.stats = privacyStats_;
     services.devToolsAllowed = policy_.allowDevTools;
     services.windowFactory = [this](QWebEnginePage::WebWindowType type) -> QWebEnginePage * {
         BrowserTab *tab = openTab(QUrl(), type == QWebEnginePage::WebBrowserBackgroundTab, false);
@@ -1331,6 +1395,27 @@ void BrowserWindow::searchTabs()
     if (dialog.exec() == QDialog::Accepted && dialog.chosenIndex() >= 0) {
         tabs_->setCurrentIndex(dialog.chosenIndex());
     }
+}
+
+void BrowserWindow::showPrivacyDashboard()
+{
+    const BrowserTab *tab = currentTab();
+    PrivacyDashboardDialog dialog(privacyStats_, permissions_, tab && !tab->isInternal() ? tab->url() : QUrl(), this);
+    dialog.exec();
+}
+
+void BrowserWindow::showQrDialog()
+{
+    const BrowserTab *tab = currentTab();
+    // Private / Tor / internal pages are never encoded: the code would leak the address.
+    const bool encodable = tab && !options_.isEphemeral() && !tab->isInternal()
+        && (tab->url().scheme() == QLatin1String("http") || tab->url().scheme() == QLatin1String("https"));
+    QrDialog dialog(encodable ? tab->url() : QUrl(), this);
+    connect(&dialog, &QrDialog::openRequested, this, [this](const QUrl &url) { openTab(url, false, false); });
+    connect(&dialog, &QrDialog::searchRequested, this, [this](const QString &text) {
+        openTab(url::fromUserInput(text, settings_.searchEngine), false, false);
+    });
+    dialog.exec();
 }
 
 void BrowserWindow::openPermissions()

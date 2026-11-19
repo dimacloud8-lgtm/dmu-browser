@@ -41,6 +41,9 @@ private:
                              const QByteArray &salt) const;
 
     void addEntry();
+    void showAudit();
+    void exportEncrypted();
+    void importEncrypted();
     void removeSelectedEntry();
     void copySelected(const QString &field);
     void refreshTable();

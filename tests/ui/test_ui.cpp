@@ -4,6 +4,9 @@
 #include "ui/appearance_dialog.h"
 #include "data/permission_store.h"
 #include "ui/permissions_dialog.h"
+#include "ui/privacy_dashboard_dialog.h"
+#include "ui/qr_codec.h"
+#include "privacy/stats_store.h"
 #include "ui/region_selector.h"
 #include "ui/screenshot_dialog.h"
 #include "ui/tab_search_dialog.h"
@@ -318,6 +321,40 @@ private slots:
         TabSearchDialog cancelled(entries);
         cancelled.reject();
         QCOMPARE(cancelled.chosenIndex(), -1);
+    }
+
+    void qrCodecRoundTrip()
+    {
+        for (const QString &text : {QStringLiteral("https://example.com/a?b=1"), QStringLiteral("Привіт, світе")}) {
+            const QImage code = renderQr(text, 300);
+            QVERIFY(!code.isNull());
+            QImage padded(code.width() + 80, code.height() + 80, QImage::Format_RGB32);
+            padded.fill(Qt::white);
+            QPainter(&padded).drawImage(40, 40, code);
+            const auto decoded = decodeQr(padded);
+            QVERIFY(decoded.has_value());
+            QCOMPARE(*decoded, text);
+        }
+        QVERIFY(renderQr(QString(5000, 'x'), 300).isNull());
+        QVERIFY(!decodeQr(QImage(200, 200, QImage::Format_RGB32)).has_value());
+    }
+
+    void privacyDashboardShowsStats()
+    {
+        privacy::PrivacyStatsStore stats{QString()};
+        stats.recordBlocked("a.com", privacy::BlockKind::Ad);
+        stats.recordBlocked("a.com", privacy::BlockKind::Tracker);
+        stats.noteThirdParty("a.com", "cdn.x.net");
+        stats.recordPage("a.com", false);
+        PermissionStore permissions{QString()};
+        PrivacyDashboardDialog dialog(&stats, &permissions, QUrl("http://a.com/"));
+        auto *table = dialog.findChild<QTableWidget *>();
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 0)->text(), QString("a.com"));
+        QCOMPARE(table->item(0, 2)->text(), QString("2"));
+        PrivacyDashboardDialog off(nullptr, nullptr, QUrl());   // private window: no statistics
+        QCOMPARE(off.findChild<QTableWidget *>()->rowCount(), 0);
     }
 
     void permissionsDialogListsAndRevokes()

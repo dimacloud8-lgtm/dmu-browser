@@ -41,6 +41,9 @@ private:
     QCheckBox *askDownload_{};
     QCheckBox *clearOnExit_{};
     QCheckBox *webgl_{};
+    QCheckBox *fingerprint_{};
+    QCheckBox *approxLocation_{};
+    QSpinBox *autoRevoke_{};
     QComboBox *translateTarget_{};
     QCheckBox *translateOffer_{};
     QCheckBox *extensionsEnabled_{};

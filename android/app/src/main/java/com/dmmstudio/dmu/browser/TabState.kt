@@ -34,6 +34,12 @@ class TabState(
     /** Written from WebView's IO threads; copied into [blockedRequests] on the main thread. */
     val blockedCounter = AtomicInteger()
 
+    /** Host of the page being loaded, read on WebView's IO threads to attribute blocked requests. */
+    @Volatile var statsHost: String = ""
+
+    /** Third-party hosts already counted for the current page (cleared on each main-frame request). */
+    val statsSeen: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** Page language detected after load; non-null => translation can be offered. */
     var translateOfferFrom by mutableStateOf<String?>(null)
     var translated by mutableStateOf(false)

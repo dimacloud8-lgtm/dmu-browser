@@ -55,6 +55,7 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     connect(webView, &WebView::translateRequested, this, &BrowserTab::translateRequested);
     page_ = new BrowserPage(services.profile, services.policy, view_);
     page_->setWindowFactory(services.windowFactory);
+    page_->setStatsStore(services.stats);
     view_->setPage(page_);
     contentSplitter_->addWidget(view_);
     layout->addWidget(splitter_, 1);

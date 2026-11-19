@@ -31,12 +31,41 @@ set(DMU_CORE_SOURCES
     src/net/filter_interceptor.cpp
     src/net/text_translator.cpp
     src/net/tor_manager.cpp
+    src/privacy/site_utils.cpp
+    src/privacy/privacy_stats.cpp
+    src/privacy/privacy_score.cpp
+    src/privacy/permission_ledger.cpp
+    src/privacy/password_audit.cpp
+    src/privacy/qr_content.cpp
+    src/privacy/vault_crypto.cpp
+    src/privacy/stats_store.cpp
 )
+
+# QR codes: zxing-cpp (Apache-2.0), built from source as a static library.
+include(FetchContent)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_BLACKBOX_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_PYTHON_MODULE OFF CACHE BOOL "" FORCE)
+set(BUILD_C_API OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(ZXing GIT_REPOSITORY https://github.com/zxing-cpp/zxing-cpp.git GIT_TAG v2.2.1 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(ZXing)
 
 add_library(dmu_core STATIC ${DMU_CORE_SOURCES})
 target_include_directories(dmu_core PUBLIC src)
 target_compile_definitions(dmu_core PUBLIC DMU_VERSION="${PROJECT_VERSION}")
 target_link_libraries(dmu_core PUBLIC Qt6::Core Qt6::Network Qt6::WebEngineCore)
+
+# AES-256-GCM for the portable password export: CNG on Windows, OpenSSL elsewhere (CI / tests).
+if(WIN32)
+    target_sources(dmu_core PRIVATE src/privacy/aes_gcm_cng.cpp)
+    target_link_libraries(dmu_core PUBLIC bcrypt)
+else()
+    find_package(OpenSSL REQUIRED)
+    target_sources(dmu_core PRIVATE src/privacy/aes_gcm_openssl.cpp)
+    target_link_libraries(dmu_core PUBLIC OpenSSL::Crypto)
+endif()
 
 set(DMU_PLATFORM_SOURCES resources/resources.qrc)
 if(WIN32)
@@ -56,6 +85,9 @@ qt_add_executable(DMU
     src/ui/appearance_dialog.cpp
     src/ui/browser_tab.cpp
     src/ui/permissions_dialog.cpp
+    src/ui/privacy_dashboard_dialog.cpp
+    src/ui/qr_codec.cpp
+    src/ui/qr_dialog.cpp
     src/ui/tab_search_dialog.cpp
     src/ui/cookies_dialog.cpp
     src/ui/page_capture.cpp
@@ -74,7 +106,7 @@ qt_add_executable(DMU
     src/ui/tab_widget.h
     src/ui/start_page.cpp
 )
-target_link_libraries(DMU PRIVATE dmu_core Qt6::Widgets Qt6::WebEngineWidgets Qt6::Network)
+target_link_libraries(DMU PRIVATE dmu_core Qt6::Widgets Qt6::WebEngineWidgets Qt6::Network ZXing::ZXing)
 
 if(WIN32)
     target_link_libraries(DMU PRIVATE Crypt32 Shell32)

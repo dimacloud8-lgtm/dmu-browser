@@ -19,7 +19,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import java.io.ByteArrayInputStream
 
 /** Thin adapters: every decision lives in [BrowserViewModel], so they stay easy to read and to audit. */
 class DmuWebViewClient(private val vm: BrowserViewModel, private val tab: TabState) : WebViewClient() {
@@ -30,9 +29,7 @@ class DmuWebViewClient(private val vm: BrowserViewModel, private val tab: TabSta
     }
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-        if (!vm.shouldBlockRequest(request.url.host.orEmpty())) return null
-        tab.blockedCounter.incrementAndGet()
-        return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        return vm.interceptRequest(tab, request)
     }
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = vm.onPageStarted(tab, view, url)
@@ -95,6 +92,9 @@ class DmuChromeClient(private val vm: BrowserViewModel, private val tab: TabStat
         return true
     }
 
-    // Page console output is not needed and may contain user data.
-    override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean = true
+    // Only the shield's own markers are read; other console output may contain user data and is dropped.
+    override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+        vm.onConsole(tab, consoleMessage.message().orEmpty())
+        return true
+    }
 }

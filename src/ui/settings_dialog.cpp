@@ -89,6 +89,15 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
     askDownload_ = check(QStringLiteral("Питати, куди зберігати файли"), current.askDownloadLocation);
     clearOnExit_ = check(QStringLiteral("Очищати cookies і кеш при виході"), current.clearDataOnExit);
     webgl_ = check(QStringLiteral("WebGL (вимкніть для менш унікального відбитка)"), current.webglEnabled);
+    fingerprint_ = check(QStringLiteral("Захист від fingerprinting (шум у canvas/audio/WebGL, узагальнені параметри; діє для нових сторінок)"),
+                         current.fingerprintProtection);
+    approxLocation_ = check(QStringLiteral("Наближена геолокація (сайти бачать координати з точністю ~1,5 км)"),
+                            current.approximateLocation);
+    autoRevoke_ = new QSpinBox(this);
+    autoRevoke_->setRange(0, 365);
+    autoRevoke_->setSpecialValueText(QStringLiteral("вимкнено"));
+    autoRevoke_->setSuffix(QStringLiteral(" дн."));
+    autoRevoke_->setValue(current.permissionAutoRevokeDays);
     translateOffer_ = check(QStringLiteral("Пропонувати переклад сторінок іншою мовою (текст сторінки йде в Google Translate)"),
                             current.translateOffer);
     sleepingTabs_ = check(QStringLiteral("Сплячі вкладки: заморожувати фонові вкладки (економія пам'яті й батареї)"),
@@ -104,11 +113,12 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
                                current.extensionsEnabled);
 
     for (auto *box : {httpsOnly_, sendGpc_, blockTrackers_, blockThirdPartyCookies_,
-                      restoreSession_, askDownload_, clearOnExit_, webgl_,
+                      restoreSession_, askDownload_, clearOnExit_, webgl_, fingerprint_, approxLocation_,
                       translateOffer_, extensionsEnabled_, sleepingTabs_}) {
         form->addRow(box);
         if (box == httpsOnly_) form->addRow(httpsExceptions_);
     }
+    form->addRow(QStringLiteral("Скидати невикористані дозволи сайтів через"), autoRevoke_);
     layout->addLayout(form);
 
     // Policy-locked values are shown but cannot be changed.
@@ -172,6 +182,9 @@ Settings SettingsDialog::result() const
     s.askDownloadLocation = askDownload_->isChecked();
     s.clearDataOnExit = clearOnExit_->isChecked();
     s.webglEnabled = webgl_->isChecked();
+    s.fingerprintProtection = fingerprint_->isChecked();
+    s.approximateLocation = approxLocation_->isChecked();
+    s.permissionAutoRevokeDays = autoRevoke_->value();
     s.translateTarget = translateTarget_->currentData().toString();
     s.translateOffer = translateOffer_->isChecked();
     s.extensionsEnabled = extensionsEnabled_->isChecked();

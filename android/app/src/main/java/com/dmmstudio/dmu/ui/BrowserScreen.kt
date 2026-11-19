@@ -131,6 +131,8 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             Overlay.SiteData -> SiteDataScreen(vm)
             Overlay.Profiles -> ProfilesScreen(vm, settings)
             Overlay.Passwords -> PasswordsScreen(vm, settings)
+            Overlay.Privacy -> PrivacyDashboardScreen(vm)
+            Overlay.Qr -> QrScreen(vm)
             else -> BrowserChrome(vm, settings)
         }
     }
@@ -302,6 +304,8 @@ private fun ChromeMenu(vm: BrowserViewModel, tab: TabState, expanded: Boolean, d
         add(item("Заповнити пароль", hasPage && tab.mode == TabMode.Normal && vm.policy.allowPasswordSaving) { vm.fillPassword() })
         add(item("Паролі", tab.mode == TabMode.Normal && vm.policy.allowPasswordSaving) { vm.openPasswords() })
         add(item("Профілі", vm.policy.allowPrivateTabs) { vm.overlay = Overlay.Profiles })
+        add(item("Панель приватності") { vm.overlay = Overlay.Privacy })
+        add(item("QR-код") { vm.openQr() })
         add(item("Дозволи сайтів") { vm.overlay = Overlay.Permissions })
         add(item("Cookie та дані сайтів") { vm.overlay = Overlay.SiteData })
         add(item("Очистити дані…") { vm.clearDataDialog = true })

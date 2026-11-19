@@ -109,6 +109,19 @@ fun SettingsScreen(vm: BrowserViewModel, s: Settings) {
             SwitchRow("Сигнал GPC / DNT", s.sendGpc, "Sec-GPC і DNT для сайтів") { v -> vm.updateSettings { it.copy(sendGpc = v) } }
             SwitchRow("Блокувати трекери й рекламу", s.blockTrackers, "Доменів у списку: ${vm.filter.hostCount}") { v -> vm.updateSettings { it.copy(blockTrackers = v) } }
             SwitchRow("Блокувати сторонні cookie", s.blockThirdPartyCookies) { v -> vm.updateSettings { it.copy(blockThirdPartyCookies = v) } }
+            SwitchRow("Захист від fingerprinting", s.fingerprintProtection, "Шум у canvas/audio/WebGL, узагальнені параметри пристрою. Діє для нових вкладок") { v -> vm.updateSettings { it.copy(fingerprintProtection = v) } }
+            SwitchRow("Наближена геолокація", s.approximateLocation, "Сайти бачать координати з точністю ~1,5 км. Діє для нових вкладок") { v -> vm.updateSettings { it.copy(approximateLocation = v) } }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Автоскидання дозволів")
+                    Text(if (s.permissionAutoRevokeDays == 0) "Вимкнено" else "Дозволи без використання ${s.permissionAutoRevokeDays} дн. скасовуються", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                }
+                listOf(0, 30, 90).forEach { d ->
+                    TextButton(onClick = { vm.updateSettings { it.copy(permissionAutoRevokeDays = d) } }) {
+                        Text(if (d == 0) "Вимк" else "$d", fontWeight = if (s.permissionAutoRevokeDays == d) androidx.compose.ui.text.font.FontWeight.Bold else null)
+                    }
+                }
+            }
             SwitchRow("Безпечний перегляд Google", s.safeBrowsing, "Перевірка фішингу та шкідливих сайтів") { v -> vm.updateSettings { it.copy(safeBrowsing = v) } }
             SwitchRow("Очищати дані при виході", s.clearDataOnExit, null, policy.clearDataOnExit != null) { v -> vm.updateSettings { it.copy(clearDataOnExit = v) } }
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -30,6 +30,9 @@ struct Settings {
     QString backgroundImage;                       // custom image: copy inside the profile; empty = none
     bool accentFromImage{false};                   // take the accent from the image
     QString startBackground{QStringLiteral("neon_shield")};  // none | built-in id | custom
+    bool fingerprintProtection{true};              // farble canvas / audio / WebGL / hardware fingerprints
+    bool approximateLocation{false};               // coarsen geolocation given to sites (~1.5 km)
+    int permissionAutoRevokeDays{30};              // 0 = never; idle "allow" rules are revoked after N days
     int backgroundDim{25};                         // 0..80, % of the darkening layer over the background
 };
 

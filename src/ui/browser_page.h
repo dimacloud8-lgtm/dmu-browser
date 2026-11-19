@@ -6,6 +6,8 @@
 #include <QWebEnginePage>
 #include <functional>
 
+namespace dmu::privacy { class PrivacyStatsStore; }
+
 namespace dmu {
 
 class BrowserPage final : public QWebEnginePage
@@ -19,6 +21,9 @@ public:
 
     void setWindowFactory(WindowFactory factory) { windowFactory_ = std::move(factory); }
 
+    // Records page loads and fingerprinting attempts (markers from the shield script). Null = off.
+    void setStatsStore(privacy::PrivacyStatsStore *store);
+
     // Loads trusted, app-generated HTML (start page, block page).
     void showInternalHtml(const QString &html);
 
@@ -29,11 +34,14 @@ protected:
     QWebEnginePage *createWindow(WebWindowType type) override;
     bool acceptNavigationRequest(const QUrl &url, NavigationType type,
                                  bool isMainFrame) override;
+    void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel level, const QString &message, int lineNumber,
+                                  const QString &sourceId) override;
 
 private:
     bool allowPopup();
 
     const Policy *policy_;
+    privacy::PrivacyStatsStore *stats_{};
     WindowFactory windowFactory_;
     bool loadingInternal_{false};
     int popupCount_{0};

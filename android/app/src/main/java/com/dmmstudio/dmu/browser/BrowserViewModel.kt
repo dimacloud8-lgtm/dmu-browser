@@ -32,6 +32,8 @@ import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
@@ -46,7 +48,20 @@ import androidx.webkit.WebViewFeature
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dmmstudio.dmu.DmuApplication
+import com.dmmstudio.dmu.core.AuditEntry
+import com.dmmstudio.dmu.core.AuditReport
 import com.dmmstudio.dmu.core.FileUtils
+import com.dmmstudio.dmu.core.PasswordAudit
+import com.dmmstudio.dmu.core.QrContent
+import com.dmmstudio.dmu.core.VaultCrypto
+import com.dmmstudio.dmu.core.VaultImport
+import com.dmmstudio.dmu.core.VaultItem
+import com.dmmstudio.dmu.core.HostClassifier
+import com.dmmstudio.dmu.core.PrivacyScore
+import com.dmmstudio.dmu.core.PrivacyScoring
+import com.dmmstudio.dmu.core.SiteSignals
+import com.dmmstudio.dmu.core.SiteSummary
+import com.dmmstudio.dmu.core.SiteUtils
 import com.dmmstudio.dmu.core.HostFilter
 import com.dmmstudio.dmu.core.Json
 import com.dmmstudio.dmu.core.Json.asList
@@ -67,6 +82,7 @@ import com.dmmstudio.dmu.data.PasswordVault
 import com.dmmstudio.dmu.data.SessionCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -142,14 +158,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var launchFileChooser: ((Intent) -> Unit)? = null
     var launchVoice: ((Intent) -> Unit)? = null
     var launchAuth: ((Intent) -> Unit)? = null
+    /** Returns false when biometrics are unavailable, so the caller falls back to the device credential. */
+    var launchBiometric: ((title: String, onResult: (Boolean) -> Unit) -> Boolean)? = null
+    var launchExport: ((fileName: String) -> Unit)? = null
+    var launchImport: (() -> Unit)? = null
     var requestRuntimePermissions: ((Array<String>, (Boolean) -> Unit) -> Unit)? = null
 
     init {
+        sweepPermissions()
         restoreOrStart()
         viewModelScope.launch {
             while (true) {
                 delay(60_000)
                 sleepIdleTabs()
+                sweepPermissions()
             }
         }
     }
@@ -437,10 +459,78 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Runs on WebView's IO thread. */
-    fun shouldBlockRequest(rawHost: String): Boolean {
-        val host = UrlUtils.normalizeHost(rawHost)
-        return host.isNotEmpty() && filter.isBlocked(host, settings.blockTrackers)
+    // ---------- privacy statistics ----------
+
+    val stats get() = container.stats
+
+    /** Runs on WebView's IO thread: blocks filtered hosts and attributes everything to the visited site. */
+    fun interceptRequest(tab: TabState, request: WebResourceRequest): WebResourceResponse? {
+        val host = UrlUtils.normalizeHost(request.url.host.orEmpty())
+        val record = !tab.isIsolated
+        if (request.isForMainFrame) {
+            tab.statsHost = SiteUtils.siteOf(host)
+            tab.statsSeen.clear()
+        }
+        val page = tab.statsHost
+        if (host.isNotEmpty() && filter.isBlocked(host, settings.blockTrackers)) {
+            tab.blockedCounter.incrementAndGet()
+            if (record && page.isNotEmpty()) container.stats.blocked(page, HostClassifier.classify(host))
+            return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+        if (record && page.isNotEmpty() && host.isNotEmpty() && SiteUtils.isThirdParty(page, host) && tab.statsSeen.add(host)) {
+            container.stats.thirdParty(page, host)
+            val cookies = WebConfig.cookieManager(tab.mode, tab.profile).getCookie(request.url.toString())
+            if (!cookies.isNullOrEmpty()) container.stats.cookie(page, host)
+        }
+        return null
+    }
+
+    /** Fingerprinting markers emitted by assets/js/fingerprint.js through the console. */
+    fun onConsole(tab: TabState, message: String) {
+        if (!message.startsWith("dmu-fp:") || tab.isIsolated || tab.statsHost.isEmpty()) return
+        container.stats.fingerprint(tab.statsHost)
+    }
+
+    private fun recordPage(tab: TabState, url: String) {
+        val parsed = ParsedUrl.parse(url)?.takeIf { it.isHttp } ?: return
+        val site = SiteUtils.siteOf(parsed.host)
+        tab.statsHost = site
+        if (!tab.isIsolated) container.stats.page(site, url.startsWith("https://", ignoreCase = true))
+    }
+
+    /** Privacy score of the page shown in [tab] over the last 30 days of data. */
+    fun siteScore(tab: TabState): Pair<SiteSummary?, PrivacyScore>? {
+        val parsed = ParsedUrl.parse(tab.url)?.takeIf { it.isHttp } ?: return null
+        val site = SiteUtils.siteOf(parsed.host)
+        val summary = container.stats.siteSummary(site)
+        val origin = PermissionRules.originOf(tab.url)
+        val sensitive = if (origin == null) 0 else SitePermission.entries.count { container.permissions.get(origin, it.key) == true && it != SitePermission.ProtectedMedia }
+        val c = summary?.counts
+        val score = PrivacyScoring.compute(
+            SiteSignals(
+                secure = tab.url.startsWith("https://", ignoreCase = true),
+                trackersBlocked = c?.trackers ?: 0, adsBlocked = c?.ads ?: 0,
+                thirdPartyHosts = summary?.thirdParties?.size ?: 0, thirdPartyCookies = c?.cookies ?: 0,
+                fingerprintAttempts = c?.fingerprint ?: 0, sensitivePermissions = sensitive,
+            )
+        )
+        return summary to score
+    }
+
+    /** Score for a stored site summary (permissions are not part of historical data). */
+    fun scoreOf(summary: SiteSummary): PrivacyScore {
+        val c = summary.counts
+        return PrivacyScoring.compute(
+            SiteSignals(
+                secure = c.insecurePages == 0, trackersBlocked = c.trackers, adsBlocked = c.ads,
+                thirdPartyHosts = summary.thirdParties.size, thirdPartyCookies = c.cookies, fingerprintAttempts = c.fingerprint,
+            )
+        )
+    }
+
+    private fun sweepPermissions() {
+        val revoked = container.permissions.sweep(settings.permissionAutoRevokeDays)
+        if (revoked.isNotEmpty()) toast("Скасовано невикористані дозволи: ${revoked.size}")
     }
 
     private fun showPage(tab: TabState, html: String) {
@@ -504,6 +594,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab.canGoForward = view.canGoForward()
         val current = view.url ?: url
         if (ParsedUrl.parse(current)?.isHttp != true) return
+        recordPage(tab, current)
         if (settings.forceZoom && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             view.evaluateJavascript(WebConfig.FORCE_ZOOM_SCRIPT, null)
         }
@@ -651,10 +742,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun decide(tab: TabState, origin: String, perms: List<SitePermission>, done: (Boolean) -> Unit) {
         val remembered = perms.map { container.permissions.get(origin, it.key) }
         if (remembered.any { it == false }) return done(false)
-        if (remembered.all { it == true }) return done(true)
+        if (remembered.all { it == true }) {
+            perms.forEach { container.permissions.touch(origin, it.key) }
+            return done(true)
+        }
         val canRemember = tab.isRecorded
-        val prompt = PermissionPrompt(origin, perms, canRemember) { allow, remember ->
-            if (remember && canRemember) perms.forEach { container.permissions.set(origin, it.key, allow) }
+        val prompt = PermissionPrompt(origin, perms, canRemember) { allow, remember, temporaryMs ->
+            if (remember && canRemember) perms.forEach { container.permissions.set(origin, it.key, allow, if (allow) temporaryMs else 0L) }
             nextPrompt()
             done(allow)
         }
@@ -1150,6 +1244,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     /** Runs [then] only after the user confirmed the device credential (valid for two minutes). */
     fun requireUnlock(then: () -> Unit) {
         if (SystemClock.elapsedRealtime() < unlockedUntil) return then()
+        val usedBiometric = launchBiometric?.invoke("Паролі DMU") { ok ->
+            if (ok) { markUnlocked(); then() } else toast("Підтвердження скасовано")
+        } == true
+        if (usedBiometric) return
         val keyguard = app.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         if (!keyguard.isDeviceSecure) return toast("Налаштуйте блокування екрана (PIN, графічний ключ чи біометрія), щоб користуватися паролями")
         @Suppress("DEPRECATION")
@@ -1163,11 +1261,136 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val next = authContinuation
         authContinuation = null
         if (resultCode == Activity.RESULT_OK) {
-            unlockedUntil = SystemClock.elapsedRealtime() + 120_000
-            vaultUnlocked = true
+            markUnlocked()
             next?.invoke()
         } else toast("Підтвердження скасовано")
     }
+
+    private fun markUnlocked() {
+        unlockedUntil = SystemClock.elapsedRealtime() + 120_000
+        vaultUnlocked = true
+    }
+
+    // ---------- password audit, encrypted export / import ----------
+
+    sealed interface VaultTransfer {
+        data object Export : VaultTransfer
+        class Import(val text: String) : VaultTransfer
+    }
+
+    var vaultTransfer by mutableStateOf<VaultTransfer?>(null)
+    private var pendingExport: String? = null
+
+    fun auditReport(items: List<Credential>): AuditReport =
+        PasswordAudit.audit(items.map { AuditEntry(it.id, it.host, it.username, it.password, it.timeMillis) }, System.currentTimeMillis())
+
+    fun beginExport() { vaultTransfer = VaultTransfer.Export }
+
+    fun beginImport() { launchImport?.invoke() ?: toast("Імпорт недоступний") }
+
+    /** Encrypts on a background thread (PBKDF2 is deliberately slow), then asks the system for a destination file. */
+    fun exportVault(passphrase: String) {
+        vaultTransfer = null
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.Default) {
+                try {
+                    val items = container.vault.all().map { VaultItem(it.host, it.username, it.password, it.timeMillis) }
+                    VaultCrypto.export(items, passphrase, SecureRandom())
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+            if (text == null) return@launch toast("Парольна фраза має містити щонайменше ${VaultCrypto.MIN_PASSPHRASE} символів")
+            pendingExport = text
+            launchExport?.invoke("dmu-passwords.dmuvault") ?: run { pendingExport = null; toast("Експорт недоступний") }
+        }
+    }
+
+    fun onExportUri(uri: Uri?) {
+        val text = pendingExport
+        pendingExport = null
+        if (uri == null || text == null) return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            toast(if (ok) "Експортовано. Зберігайте файл і парольну фразу окремо" else "Не вдалося записати файл")
+        }
+    }
+
+    fun onImportUri(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            if (out.size() + n > VaultCrypto.MAX_FILE_BYTES) return@use null
+                            out.write(buffer, 0, n)
+                        }
+                        String(out.toByteArray(), Charsets.UTF_8)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (text == null) toast("Файл не вдалося прочитати або він завеликий") else vaultTransfer = VaultTransfer.Import(text)
+        }
+    }
+
+    fun importVault(text: String, passphrase: String) {
+        viewModelScope.launch {
+            when (val r = withContext(Dispatchers.Default) { VaultCrypto.import(text, passphrase) }) {
+                is VaultImport.WrongPassphrase -> toast("Неправильна парольна фраза")
+                is VaultImport.Invalid -> { vaultTransfer = null; toast(r.message) }
+                is VaultImport.Ok -> {
+                    vaultTransfer = null
+                    var added = 0
+                    r.items.forEach {
+                        if (!container.vault.contains(it.host, it.username, it.password)) {
+                            container.vault.save(it.host, it.username, it.password)
+                            added++
+                        }
+                    }
+                    refreshVault()
+                    toast("Імпортовано: $added, пропущено дублікатів: ${r.items.size - added}")
+                }
+            }
+        }
+    }
+
+    // ---------- QR ----------
+
+    var qrResult by mutableStateOf<QrContent?>(null)
+
+    fun openQr() { overlay = Overlay.Qr }
+
+    fun onQrScanned(raw: String) { qrResult = QrContent.classify(raw) }
+
+    fun dismissQr() { qrResult = null }
+
+    fun openQrLink(text: String) {
+        qrResult = null
+        overlay = Overlay.None
+        openUrl(text)
+    }
+
+    fun copyPlain(text: String) {
+        (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("dmu", text))
+        toast("Скопійовано")
+    }
+
+    /** URL that may be encoded as a QR code; Tor and private pages are excluded to avoid leaking them. */
+    fun qrSource(tab: TabState?): String? =
+        tab?.takeIf { it.mode == TabMode.Normal && ParsedUrl.parse(it.url)?.isHttp == true }?.url
 
     fun lockVault() {
         unlockedUntil = 0L

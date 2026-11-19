@@ -5,7 +5,10 @@ import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,7 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dmmstudio.dmu.browser.BrowserViewModel
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val vm: BrowserViewModel by viewModels()
     private var runtimeCallback: ((Boolean) -> Unit)? = null
 
@@ -35,6 +38,29 @@ class MainActivity : ComponentActivity() {
         vm.onAuthResult(it.resultCode)
     }
 
+    private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { vm.onExportUri(it) }
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { vm.onImportUri(it) }
+
+    /** Strong biometrics (plus device credential on API 30+); false => caller uses the keyguard confirmation. */
+    private fun showBiometric(title: String, onResult: (Boolean) -> Unit): Boolean {
+        val authenticators = if (android.os.Build.VERSION.SDK_INT >= 30)
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        else BiometricManager.Authenticators.BIOMETRIC_STRONG
+        if (BiometricManager.from(this).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) return false
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle("Підтвердіть, що це ви")
+            .setAllowedAuthenticators(authenticators)
+            .apply { if (android.os.Build.VERSION.SDK_INT < 30) setNegativeButtonText("Скасувати") }
+            .build()
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onResult(true)
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = onResult(false)
+        })
+        prompt.authenticate(info)
+        return true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -42,6 +68,9 @@ class MainActivity : ComponentActivity() {
         vm.launchFileChooser = { fileLauncher.launch(it) }
         vm.launchVoice = { voiceLauncher.launch(it) }
         vm.launchAuth = { authLauncher.launch(it) }
+        vm.launchBiometric = ::showBiometric
+        vm.launchExport = { exportLauncher.launch(it) }
+        vm.launchImport = { importLauncher.launch(arrayOf("*/*")) }
         vm.requestRuntimePermissions = { permissions, callback ->
             runtimeCallback = callback
             permissionLauncher.launch(permissions)

@@ -17,3 +17,12 @@ Microsoft Visual C++ Runtime (app-local DLL)
   Розповсюджується згідно з умовами Microsoft Visual Studio Redistributable.
 
 Перед комерційним розповсюдженням проведіть власну юридичну перевірку ліцензій.
+
+zxing-cpp (QR code reading and writing, Windows build)
+  https://github.com/zxing-cpp/zxing-cpp  -  Apache License 2.0
+  ZXing ("Zebra Crossing") by the ZXing authors; C++ port by Nu-book Inc. and contributors.
+
+ZXing core for Java (QR code reading and writing, Android build)
+  https://github.com/zxing/zxing  -  Apache License 2.0
+
+AndroidX CameraX and Biometric libraries  -  Apache License 2.0

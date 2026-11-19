@@ -1,12 +1,18 @@
 #include "password_vault.h"
 
 #include "core/json_io.h"
+#include "core/url_utils.h"
+#include "privacy/password_audit.h"
+#include "privacy/vault_crypto.h"
 #include "dpapi.h"
 
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QFile>
+#include <QFileDialog>
+#include <QUrl>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -27,6 +33,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <string>
+#include <variant>
 
 namespace dmu {
 
@@ -51,6 +58,14 @@ QByteArray randomBytes(int count)
         byte = static_cast<char>(QRandomGenerator::system()->bounded(256));
     }
     return bytes;
+}
+
+// "https://login.example.com/path" or "example.com" -> normalised host used for audit and export.
+QString entryHost(const QString &site)
+{
+    const QUrl parsed = QUrl::fromUserInput(site.trimmed());
+    const QString host = url::normalizeHost(parsed.host());
+    return host.isEmpty() ? url::normalizeHost(site) : host;
 }
 
 std::string toBuffer(const QByteArray &bytes)
@@ -124,14 +139,25 @@ PasswordVault::PasswordVault(QString storagePath, QWidget *parent)
     auto *copyUser = new QPushButton(QStringLiteral("Копіювати логін"), this);
     auto *copyPassword = new QPushButton(QStringLiteral("Копіювати пароль (20 с)"), this);
     auto *remove = new QPushButton(QStringLiteral("Видалити"), this);
+    auto *audit = new QPushButton(QStringLiteral("Аудит"), this);
+    auto *exportButton = new QPushButton(QStringLiteral("Експорт…"), this);
+    auto *importButton = new QPushButton(QStringLiteral("Імпорт…"), this);
+    audit->setToolTip(QStringLiteral("Повторні, слабкі та порожні паролі"));
+    exportButton->setToolTip(QStringLiteral("Зашифрований файл (AES-256-GCM), сумісний з Android-версією"));
     actions->addWidget(copyUser);
     actions->addWidget(copyPassword);
+    actions->addWidget(audit);
+    actions->addWidget(exportButton);
+    actions->addWidget(importButton);
     actions->addStretch(1);
     actions->addWidget(remove);
     layout->addLayout(actions);
 
     connect(add, &QPushButton::clicked, this, &PasswordVault::addEntry);
     connect(remove, &QPushButton::clicked, this, &PasswordVault::removeSelectedEntry);
+    connect(audit, &QPushButton::clicked, this, &PasswordVault::showAudit);
+    connect(exportButton, &QPushButton::clicked, this, &PasswordVault::exportEncrypted);
+    connect(importButton, &QPushButton::clicked, this, &PasswordVault::importEncrypted);
     connect(copyUser, &QPushButton::clicked, this, [this] { copySelected("username"); });
     connect(copyPassword, &QPushButton::clicked, this, [this] { copySelected("password"); });
     connect(generate, &QPushButton::clicked, this, [this, showPassword] {
@@ -335,8 +361,8 @@ void PasswordVault::addEntry()
         return;
     }
 
-    entries_.append(QJsonObject{{"site", site}, {"username", username},
-                                {"password", password}});
+    entries_.append(QJsonObject{{"site", site}, {"username", username}, {"password", password},
+                                {"time", static_cast<double>(QDateTime::currentMSecsSinceEpoch())}});
     if (!saveEntries()) {
         entries_.removeLast();
         QMessageBox::critical(this, windowTitle(), QStringLiteral(
@@ -347,6 +373,140 @@ void PasswordVault::addEntry()
     usernameInput_->clear();
     passwordInput_->clear();
     refreshTable();
+}
+
+void PasswordVault::showAudit()
+{
+    QList<privacy::AuditEntry> list;
+    for (qsizetype i = 0; i < entries_.size(); ++i) {
+        const QJsonObject e = entries_.at(i).toObject();
+        list.append({i, entryHost(e.value("site").toString()), e.value("username").toString(),
+                     e.value("password").toString(), static_cast<qint64>(e.value("time").toDouble())});
+    }
+    const privacy::AuditReport report = privacy::auditPasswords(list, QDateTime::currentMSecsSinceEpoch());
+    if (report.issueCount() == 0) {
+        QMessageBox::information(this, windowTitle(), QStringLiteral("Аудит: проблем не знайдено."));
+        return;
+    }
+    QString text;
+    for (const auto &group : report.reused) {
+        QStringList hosts;
+        for (const auto &e : group) hosts << e.host + QStringLiteral(" (") + e.username + QLatin1Char(')');
+        text += QStringLiteral("Однаковий пароль на різних сайтах:\n  ") + hosts.join(QStringLiteral("\n  ")) + QLatin1Char('\n');
+    }
+    const auto section = [&text](const QString &title, const QList<privacy::AuditEntry> &entries) {
+        if (entries.isEmpty()) return;
+        text += QLatin1Char('\n') + title + QLatin1Char('\n');
+        for (const auto &e : entries) text += QStringLiteral("  ") + e.host + QStringLiteral(" (") + e.username + QStringLiteral(")\n");
+    };
+    section(QStringLiteral("Слабкі паролі:"), report.weak);
+    section(QStringLiteral("Не змінювалися понад рік:"), report.old);
+    section(QStringLiteral("Без пароля:"), report.empty);
+    QMessageBox box(QMessageBox::Warning, windowTitle(), QStringLiteral("Знайдено проблем: %1").arg(report.issueCount()),
+                    QMessageBox::Ok, this);
+    box.setDetailedText(text);
+    box.exec();
+}
+
+void PasswordVault::exportEncrypted()
+{
+    if (entries_.isEmpty()) {
+        QMessageBox::information(this, windowTitle(), QStringLiteral("Немає записів для експорту."));
+        return;
+    }
+    QString pass;
+    while (true) {
+        bool accepted = false;
+        pass = QInputDialog::getText(this, windowTitle(),
+            QStringLiteral("Парольна фраза для файлу (мінімум %1 символів). Без неї файл не відновити:")
+                .arg(privacy::vault_crypto::MinPassphrase), QLineEdit::Password, {}, &accepted);
+        if (!accepted) return;
+        if (pass.size() < privacy::vault_crypto::MinPassphrase) {
+            QMessageBox::warning(this, windowTitle(), QStringLiteral("Фраза закоротка."));
+            continue;
+        }
+        const QString repeat = QInputDialog::getText(this, windowTitle(), QStringLiteral("Повторіть фразу:"),
+                                                     QLineEdit::Password, {}, &accepted);
+        if (!accepted) return;
+        if (repeat == pass) break;
+        QMessageBox::warning(this, windowTitle(), QStringLiteral("Фрази не збігаються."));
+    }
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Експорт паролів"),
+                                                      QStringLiteral("dmu-passwords.dmuvault"),
+                                                      QStringLiteral("Файл сховища DMU (*.dmuvault);;Усі файли (*.*)"));
+    if (path.isEmpty()) return;
+
+    QList<privacy::VaultItem> items;
+    for (const QJsonValue &value : std::as_const(entries_)) {
+        const QJsonObject e = value.toObject();
+        items.append({entryHost(e.value("site").toString()), e.value("username").toString(),
+                      e.value("password").toString(), static_cast<qint64>(e.value("time").toDouble())});
+    }
+    const QString text = privacy::vault_crypto::exportVault(items, pass);
+    if (text.isEmpty()) {
+        QMessageBox::critical(this, windowTitle(), QStringLiteral("Не вдалося зашифрувати дані."));
+        return;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(text.toUtf8()) != text.toUtf8().size() || !file.commit()) {
+        QMessageBox::critical(this, windowTitle(), QStringLiteral("Не вдалося записати файл."));
+        return;
+    }
+    QMessageBox::information(this, windowTitle(),
+                             QStringLiteral("Експортовано записів: %1. Зберігайте файл і фразу окремо.").arg(items.size()));
+}
+
+void PasswordVault::importEncrypted()
+{
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Імпорт паролів"), {},
+                                                      QStringLiteral("Файл сховища DMU (*.dmuvault *.json);;Усі файли (*.*)"));
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > privacy::vault_crypto::MaxFileBytes) {
+        QMessageBox::warning(this, windowTitle(), QStringLiteral("Файл не вдалося прочитати або він завеликий."));
+        return;
+    }
+    const QByteArray text = file.readAll();
+    bool accepted = false;
+    const QString pass = QInputDialog::getText(this, windowTitle(), QStringLiteral("Парольна фраза файлу:"),
+                                               QLineEdit::Password, {}, &accepted);
+    if (!accepted) return;
+
+    const auto result = privacy::vault_crypto::importVault(text, pass);
+    if (std::holds_alternative<privacy::vault_crypto::WrongPassphrase>(result)) {
+        QMessageBox::warning(this, windowTitle(), QStringLiteral("Неправильна парольна фраза."));
+        return;
+    }
+    if (const auto *invalid = std::get_if<privacy::vault_crypto::Invalid>(&result)) {
+        QMessageBox::warning(this, windowTitle(), invalid->message);
+        return;
+    }
+    const auto &items = std::get<QList<privacy::VaultItem>>(result);
+    const QJsonArray backup = entries_;
+    int added = 0;
+    for (const privacy::VaultItem &item : items) {
+        bool duplicate = false;
+        for (const QJsonValue &value : std::as_const(entries_)) {
+            const QJsonObject e = value.toObject();
+            if (entryHost(e.value("site").toString()) == item.host && e.value("username").toString() == item.username
+                && e.value("password").toString() == item.password) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        entries_.append(QJsonObject{{"site", item.host}, {"username", item.username}, {"password", item.password},
+                                    {"time", static_cast<double>(item.timeMillis)}});
+        ++added;
+    }
+    if (!saveEntries()) {
+        entries_ = backup;
+        QMessageBox::critical(this, windowTitle(), QStringLiteral("Не вдалося зберегти зміни."));
+        return;
+    }
+    refreshTable();
+    QMessageBox::information(this, windowTitle(),
+        QStringLiteral("Імпортовано: %1, пропущено дублікатів: %2.").arg(added).arg(items.size() - added));
 }
 
 void PasswordVault::removeSelectedEntry()

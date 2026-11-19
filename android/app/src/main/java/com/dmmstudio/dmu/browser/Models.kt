@@ -20,8 +20,13 @@ class PermissionPrompt(
     val origin: String,
     val permissions: List<SitePermission>,
     val canRemember: Boolean,
-    val resolve: (allow: Boolean, remember: Boolean) -> Unit,
-)
+    /** (allow, remember, temporaryMs): temporaryMs > 0 grants for a limited time only. */
+    val resolve: (allow: Boolean, remember: Boolean, temporaryMs: Long) -> Unit,
+) {
+    /** A time-limited grant makes sense only for sensors. */
+    val canBeTemporary: Boolean
+        get() = canRemember && permissions.any { it == SitePermission.Camera || it == SitePermission.Microphone || it == SitePermission.Location }
+}
 
 class JsDialogRequest(
     val kind: Kind,
@@ -47,7 +52,7 @@ class ShotResult(val uri: Uri?, val label: String)
 
 class LinkMenu(val url: String?, val imageUrl: String?, val mode: TabMode)
 
-enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions, About, Appearance, SiteData, Profiles, Passwords }
+enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions, About, Appearance, SiteData, Profiles, Passwords, Privacy, Qr }
 
 /** Result of the navigation policy check, shared by address-bar loads and WebView callbacks. */
 sealed interface Nav {

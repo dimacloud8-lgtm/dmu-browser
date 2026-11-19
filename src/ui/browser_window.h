@@ -43,6 +43,7 @@ class TorManager;
 class ExtensionStore;
 class CookieList;
 class PermissionStore;
+namespace privacy { class PrivacyStatsStore; }
 class UrlRecordStore;
 class ZoomStore;
 
@@ -121,6 +122,10 @@ private:
     void refreshStartPages();
     void clearBrowsingData();
     void showPrivacyShield();
+    void showPrivacyDashboard();
+    void showQrDialog();
+    void applyShield();
+    void sweepPermissions();
     void showAbout();
     void showLibrary(int tabIndex);
     void showExtensions();
@@ -197,6 +202,8 @@ private:
 
     QStringList closedTabs_;
     QTimer sessionTimer_;
+    QTimer permissionSweepTimer_;
+    privacy::PrivacyStatsStore *privacyStats_{};
     QTimer statsTimer_;
     bool recordHistory_{false};
     bool closing_{false};

@@ -8,6 +8,8 @@
 #include <QRegularExpression>
 #include <QSettings>
 
+#include <algorithm>
+
 namespace dmu {
 
 const QStringList &builtInBackgroundIds()
@@ -64,6 +66,10 @@ Settings loadSettings(const QString &path)
         "askDownloadLocation", defaults.askDownloadLocation).toBool();
     s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
     s.webglEnabled = store.value("webglEnabled", defaults.webglEnabled).toBool();
+    s.fingerprintProtection = store.value("fingerprintProtection", defaults.fingerprintProtection).toBool();
+    s.approximateLocation = store.value("approximateLocation", defaults.approximateLocation).toBool();
+    s.permissionAutoRevokeDays = std::clamp(
+        store.value("permissionAutoRevokeDays", defaults.permissionAutoRevokeDays).toInt(), 0, 365);
     s.translateTarget = store.value("translateTarget", defaults.translateTarget).toString();
     s.translateOffer = store.value("translateOffer", defaults.translateOffer).toBool();
     s.extensionsEnabled = store.value("extensionsEnabled", defaults.extensionsEnabled).toBool();
@@ -132,6 +138,9 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("startBackground", s.startBackground);
     store.setValue("backgroundDim", s.backgroundDim);
     store.setValue("webglEnabled", s.webglEnabled);
+    store.setValue("fingerprintProtection", s.fingerprintProtection);
+    store.setValue("approximateLocation", s.approximateLocation);
+    store.setValue("permissionAutoRevokeDays", s.permissionAutoRevokeDays);
     store.sync();
     return store.status() == QSettings::NoError;
 }

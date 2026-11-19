@@ -119,10 +119,22 @@ object WebConfig {
                 if (settings.sendGpc || mode == TabMode.Tor) append(GPC_SCRIPT)
                 if (mode == TabMode.Tor) append(NO_WEBRTC_SCRIPT)
                 if (settings.forceZoom) append(FORCE_ZOOM_SCRIPT)
+                if (settings.fingerprintProtection || settings.approximateLocation) append(shieldScript(context, settings))
             }
             if (script.isNotEmpty()) WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
         }
         return webView
+    }
+
+    private var shieldTemplate: String? = null
+
+    /** assets/js/fingerprint.js with its two switches substituted. */
+    private fun shieldScript(context: Context, settings: Settings): String {
+        val template = shieldTemplate ?: context.applicationContext.assets.open("js/fingerprint.js")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }.also { shieldTemplate = it }
+        return template
+            .replace("__FP__", settings.fingerprintProtection.toString())
+            .replace("__GEO__", settings.approximateLocation.toString())
     }
 
     @SuppressLint("SetJavaScriptEnabled")

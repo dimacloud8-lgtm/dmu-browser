@@ -1,6 +1,9 @@
 #include "filter_interceptor.h"
 
 #include "core/url_utils.h"
+#include "privacy/privacy_stats.h"
+#include "privacy/site_utils.h"
+#include "privacy/stats_store.h"
 
 #include <QDir>
 #include <QFile>
@@ -165,20 +168,29 @@ void FilterInterceptor::interceptRequest(QWebEngineUrlRequestInfo &info)
     const QString host = requestUrl.host(QUrl::EncodeUnicode).toLower();
     if (host.isEmpty()) return;
 
+    privacy::PrivacyStatsStore *stats = stats_.load();
+    const QString page = stats ? privacy::siteOf(info.firstPartyUrl().host(QUrl::EncodeUnicode)) : QString();
+
     bool httpsException = false;
     {
         QReadLocker guard(&lock_);
-        const bool blocked = url::hostInSet(host, policyHosts_)
+        const bool policyBlocked = url::hostInSet(host, policyHosts_);
+        const bool blocked = policyBlocked
             || (blockTrackers_.load()
                 && (url::hostInSet(host, builtinHosts_)
                     || url::hostInSet(host, importedHosts_)));
         if (blocked) {
             blockedRequests_.fetch_add(1, std::memory_order_relaxed);
+            if (stats && !page.isEmpty()) {
+                stats->recordBlocked(page, policyBlocked ? privacy::BlockKind::Policy : privacy::classifyHost(host));
+            }
             info.block(true);
             return;
         }
         httpsException = url::hostInSet(host, httpsExceptions_);
     }
+
+    if (stats && !page.isEmpty() && privacy::isThirdParty(page, host)) stats->noteThirdParty(page, host);
 
     if (sendGpc_.load()) {
         info.setHttpHeader("Sec-GPC", "1");

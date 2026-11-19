@@ -19,8 +19,15 @@ target_link_libraries(dmu_integration PRIVATE dmu_core Qt6::Test Qt6::WebEngineW
 target_include_directories(dmu_integration PRIVATE ../src)
 
 # Widget tests (offscreen): dialogs and panels without the browser engine.
-add_executable(dmu_ui_tests ui/test_ui.cpp ../resources/resources.qrc ../src/ui/library_dialog.cpp ../src/ui/theme.cpp ../src/ui/appearance_dialog.cpp ../src/ui/region_selector.cpp ../src/ui/screenshot_dialog.cpp ../src/ui/tab_search_dialog.cpp ../src/ui/permissions_dialog.cpp ../src/net/download_manager.cpp)
-target_link_libraries(dmu_ui_tests PRIVATE dmu_core Qt6::Test Qt6::Widgets)
+add_executable(dmu_ui_tests ui/test_ui.cpp ../resources/resources.qrc ../src/ui/library_dialog.cpp ../src/ui/theme.cpp ../src/ui/appearance_dialog.cpp ../src/ui/region_selector.cpp ../src/ui/screenshot_dialog.cpp ../src/ui/tab_search_dialog.cpp ../src/ui/permissions_dialog.cpp ../src/ui/privacy_dashboard_dialog.cpp ../src/ui/qr_codec.cpp ../src/net/download_manager.cpp)
+target_link_libraries(dmu_ui_tests PRIVATE dmu_core Qt6::Test Qt6::Widgets ZXing::ZXing)
 target_include_directories(dmu_ui_tests PRIVATE ../src)
 add_test(NAME dmu_ui_tests COMMAND dmu_ui_tests -o ${CMAKE_BINARY_DIR}/test-results/dmu_ui_tests.txt,txt -o -,txt)
 set_tests_properties(dmu_ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Privacy core (statistics, score, ledger, audit, QR payloads, encrypted vault export).
+add_executable(dmu_privacy_tests test_privacy.cpp)
+target_link_libraries(dmu_privacy_tests PRIVATE dmu_core Qt6::Test)
+target_include_directories(dmu_privacy_tests PRIVATE ../src)
+add_test(NAME dmu_privacy_tests COMMAND dmu_privacy_tests -o ${CMAKE_BINARY_DIR}/test-results/dmu_privacy_tests.txt,txt -o -,txt)
+set_tests_properties(dmu_privacy_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

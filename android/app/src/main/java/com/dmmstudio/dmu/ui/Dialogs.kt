@@ -27,6 +27,8 @@ import com.dmmstudio.dmu.browser.LinkMenu
 import com.dmmstudio.dmu.browser.PermissionPrompt
 import com.dmmstudio.dmu.browser.TabMode
 
+private const val TEMPORARY_GRANT_MS = 3_600_000L
+
 @Composable
 fun Dialogs(vm: BrowserViewModel) {
     vm.permissionPrompt?.let { PermissionDialog(it) }
@@ -41,7 +43,7 @@ fun Dialogs(vm: BrowserViewModel) {
 private fun PermissionDialog(prompt: PermissionPrompt) {
     var rememberChoice by remember(prompt) { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = { prompt.resolve(false, false) },
+        onDismissRequest = { prompt.resolve(false, false, 0L) },
         title = { Text("Запит дозволу") },
         text = {
             Column {
@@ -54,8 +56,13 @@ private fun PermissionDialog(prompt: PermissionPrompt) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { prompt.resolve(true, rememberChoice) }) { Text("Дозволити") } },
-        dismissButton = { TextButton(onClick = { prompt.resolve(false, rememberChoice) }) { Text("Заборонити") } },
+        confirmButton = {
+            Row {
+                if (prompt.canBeTemporary) TextButton(onClick = { prompt.resolve(true, true, TEMPORARY_GRANT_MS) }) { Text("На 1 год") }
+                TextButton(onClick = { prompt.resolve(true, rememberChoice, 0L) }) { Text("Дозволити") }
+            }
+        },
+        dismissButton = { TextButton(onClick = { prompt.resolve(false, rememberChoice, 0L) }) { Text("Заборонити") } },
     )
 }
 

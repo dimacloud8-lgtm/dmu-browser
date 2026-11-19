@@ -52,6 +52,7 @@ SplitPane::SplitPane(const TabServices &services, std::function<QUrl(const QStri
     view_ = new WebView(this);
     page_ = new BrowserPage(services.profile, services.policy, view_);
     page_->setWindowFactory(services.windowFactory);
+    page_->setStatsStore(services.stats);
     view_->setPage(page_);
     layout->addWidget(view_, 1);
     if (services.prompter) services.prompter->attach(page_);

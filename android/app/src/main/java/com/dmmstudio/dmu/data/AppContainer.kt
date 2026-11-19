@@ -5,7 +5,12 @@ import android.content.RestrictionsManager
 import com.dmmstudio.dmu.core.AtomicFile
 import com.dmmstudio.dmu.core.HostFilter
 import com.dmmstudio.dmu.core.Json
+import com.dmmstudio.dmu.core.BlockKind
+import com.dmmstudio.dmu.core.Counts
+import com.dmmstudio.dmu.core.PermissionLedger
 import com.dmmstudio.dmu.core.PermissionRules
+import com.dmmstudio.dmu.core.PrivacyStats
+import com.dmmstudio.dmu.core.SiteSummary
 import com.dmmstudio.dmu.core.Policy
 import com.dmmstudio.dmu.core.Settings
 import com.dmmstudio.dmu.core.UrlRecord
@@ -31,7 +36,8 @@ class AppContainer(context: Context) {
     val settings = SettingsRepository(File(profileDir, "settings.json"), policyRepo.policy)
     val history = RecordsRepository(File(profileDir, "history.json"), 5_000, scope)
     val bookmarks = RecordsRepository(File(profileDir, "bookmarks.json"), 2_000, scope)
-    val permissions = PermissionsRepository(File(profileDir, "permissions.json"), scope)
+    val permissions = PermissionsRepository(File(profileDir, "permissions.json"), File(profileDir, "permission_ledger.json"), scope)
+    val stats = StatsRepository(File(profileDir, "privacy_stats.json"), scope)
     val filters = FilterRepository(File(profileDir, "filters.txt"), policyRepo.policy)
     val sessionFile = File(profileDir, "session.json")
     val vault = PasswordVault(File(profileDir, "vault.bin"))
@@ -118,28 +124,139 @@ class RecordsRepository(private val file: File, private val capacity: Int, priva
     }
 }
 
-class PermissionsRepository(private val file: File, private val scope: CoroutineScope) {
+class PermissionsRepository(private val file: File, ledgerFile: File, private val scope: CoroutineScope) {
     private val rules = PermissionRules.fromJson(AtomicFile.read(file) ?: "{}")
+    private val ledger = PermissionLedger.fromJson(AtomicFile.read(ledgerFile) ?: "{}")
+    private val ledgerPath = ledgerFile
     private val _items = MutableStateFlow(rules.rules)
     val items: StateFlow<Map<String, Map<String, Boolean>>> = _items
+
+    init {
+        ledger.seedMissing(allowed(), System.currentTimeMillis())
+    }
 
     @Synchronized
     fun get(origin: String, permission: String): Boolean? = rules.get(origin, permission)
 
+    /** [temporaryMs] > 0 makes an allow rule expire; the sweep removes it afterwards. */
     @Synchronized
-    fun set(origin: String, permission: String, allowed: Boolean) = commit { it.set(origin, permission, allowed) }
+    fun set(origin: String, permission: String, allowed: Boolean, temporaryMs: Long = 0L) {
+        val now = System.currentTimeMillis()
+        if (allowed) ledger.onGranted(origin, permission, now, if (temporaryMs > 0) now + temporaryMs else 0L)
+        else ledger.forget(origin, permission)
+        commit { it.set(origin, permission, allowed) }
+    }
 
     @Synchronized
-    fun revoke(origin: String, permission: String) = commit { it.revoke(origin, permission) }
+    fun revoke(origin: String, permission: String) {
+        ledger.forget(origin, permission)
+        commit { it.revoke(origin, permission) }
+    }
 
     @Synchronized
-    fun clear() = commit { it.clear() }
+    fun clear() {
+        ledger.clear()
+        commit { it.clear() }
+    }
+
+    /** Marks a remembered permission as used just now. */
+    @Synchronized
+    fun touch(origin: String, permission: String) {
+        ledger.touch(origin, permission, System.currentTimeMillis())
+        persistLedger()
+    }
+
+    @Synchronized
+    fun ledgerEntry(origin: String, permission: String): PermissionLedger.Entry? = ledger.entry(origin, permission)
+
+    /** Revokes expired temporary grants and "allow" rules idle for [unusedDays]; returns what was revoked. */
+    @Synchronized
+    fun sweep(unusedDays: Int): List<Pair<String, String>> {
+        val due = ledger.due(System.currentTimeMillis(), unusedDays, allowed())
+        due.forEach { (origin, permission) ->
+            ledger.forget(origin, permission)
+            rules.revoke(origin, permission)
+        }
+        if (due.isNotEmpty()) {
+            _items.value = rules.rules
+            persistRules()
+            persistLedger()
+        }
+        return due
+    }
+
+    private fun allowed(): Map<String, Map<String, Boolean>> =
+        rules.rules.mapValues { (_, m) -> m.filterValues { it } }.filterValues { it.isNotEmpty() }
 
     private fun commit(block: (PermissionRules) -> Unit) {
         block(rules)
         _items.value = rules.rules
-        scope.launch { synchronized(this@PermissionsRepository) { AtomicFile.write(file, rules.toJson()) } }
+        persistRules()
+        persistLedger()
     }
+
+    private fun persistRules() {
+        val json = rules.toJson()
+        scope.launch { synchronized(this@PermissionsRepository) { AtomicFile.write(file, json) } }
+    }
+
+    private fun persistLedger() {
+        val json = ledger.toJson()
+        scope.launch { synchronized(this@PermissionsRepository) { AtomicFile.write(ledgerPath, json) } }
+    }
+}
+
+/** Thread-safe wrapper over [PrivacyStats]; requests arrive from WebView IO threads, so writes are debounced. */
+class StatsRepository(private val file: File, private val scope: CoroutineScope) {
+    private val stats = PrivacyStats.fromJson(AtomicFile.read(file) ?: "{}")
+    private val _version = MutableStateFlow(0)
+
+    /** Bumped on every change so Compose screens can re-read the snapshot. */
+    val version: StateFlow<Int> = _version
+    private var saveJob: Job? = null
+
+    private fun today() = PrivacyStats.dayOf(System.currentTimeMillis())
+
+    @Synchronized
+    private fun mutate(block: (PrivacyStats, String) -> Unit) {
+        block(stats, today())
+        _version.value++
+        if (saveJob?.isActive != true) {
+            saveJob = scope.launch {
+                delay(3_000)
+                flush()
+            }
+        }
+    }
+
+    fun blocked(site: String, kind: BlockKind) = mutate { s, d -> s.recordBlocked(d, site, kind) }
+    fun thirdParty(site: String, host: String) = mutate { s, d -> s.recordThirdParty(d, site, host) }
+    fun cookie(site: String, host: String) = mutate { s, d -> s.recordCookie(d, site, host) }
+    fun fingerprint(site: String) = mutate { s, d -> s.recordFingerprint(d, site) }
+    fun page(site: String, secure: Boolean) = mutate { s, d -> s.recordPage(d, site, secure) }
+
+    @Synchronized
+    fun clear() {
+        stats.clear()
+        _version.value++
+        flush()
+    }
+
+    @Synchronized
+    fun flush() {
+        stats.prune(today())
+        AtomicFile.write(file, stats.toJson())
+    }
+
+    @Synchronized
+    fun <T> read(block: (PrivacyStats, String) -> T): T = block(stats, today())
+
+    @Synchronized
+    fun todayTotals(): Counts = stats.totals(today())
+
+    @Synchronized
+    fun siteSummary(site: String, days: Int = 30): SiteSummary? =
+        stats.siteSummary(site, java.time.LocalDate.parse(today()).minusDays(days.toLong()).toString())
 }
 
 class FilterRepository(private val file: File, policy: Policy) {

@@ -7,6 +7,8 @@
 #include <QWebEngineUrlRequestInterceptor>
 #include <atomic>
 
+namespace dmu::privacy { class PrivacyStatsStore; }
+
 namespace dmu {
 
 struct InterceptorOptions {
@@ -34,6 +36,9 @@ public:
     bool importList(const QString &sourcePath, ImportMode mode,
                     QString *errorMessage = nullptr);
 
+    // Optional: counts blocked requests and third-party hosts per visited site (null in private windows).
+    void setStatsStore(privacy::PrivacyStatsStore *store) { stats_.store(store); }
+
     int blockedHostCount() const;
     qint64 blockedRequestCount() const { return blockedRequests_.load(); }
 
@@ -55,6 +60,7 @@ private:
     std::atomic<bool> sendGpc_{true};
     std::atomic<bool> blockTrackers_{true};
     std::atomic<qint64> blockedRequests_{0};
+    std::atomic<privacy::PrivacyStatsStore *> stats_{nullptr};
 };
 
 } // namespace dmu

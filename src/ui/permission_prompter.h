@@ -29,7 +29,7 @@ private:
     void handle(const QUrl &origin, const QString &key, const QString &what,
                 std::function<void(bool)> decide);
     void ask(const QUrl &origin, const QString &key, const QString &what,
-             std::function<void(bool, bool)> decide);
+             std::function<void(bool, bool, bool)> decide); // allow, remember, temporary (1 hour)
 
     QWidget *dialogParent_;
     PermissionStore *store_{};

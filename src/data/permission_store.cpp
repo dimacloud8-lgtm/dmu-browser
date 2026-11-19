@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QDateTime>
 
 #include <algorithm>
 
@@ -23,6 +24,10 @@ bool knownKey(const QString &key)
 
 PermissionStore::PermissionStore(QString path, QObject *parent) : QObject(parent), path_(std::move(path))
 {
+    if (!path_.isEmpty()) {
+        ledgerPath_ = path_.endsWith(QLatin1String(".json")) ? path_.chopped(5) + QStringLiteral("-usage.json")
+                                                             : path_ + QStringLiteral(".usage");
+    }
     load();
 }
 
@@ -73,14 +78,19 @@ bool PermissionStore::set(const QUrl &origin, const QString &key, PermissionDeci
         if (entry.origin == site && entry.key == key) {
             if (entry.decision == decision) return true;
             entry.decision = decision;
+            if (decision == PermissionDecision::Allow) ledger_.onGranted(site, key, QDateTime::currentMSecsSinceEpoch());
+            else ledger_.forget(site, key);
             save();
+            saveLedger();
             emit changed();
             return true;
         }
     }
     if (entries_.size() >= MaximumEntries) return false;
     entries_.append({site, key, decision});
+    if (decision == PermissionDecision::Allow) ledger_.onGranted(site, key, QDateTime::currentMSecsSinceEpoch());
     save();
+    saveLedger();
     emit changed();
     return true;
 }
@@ -90,7 +100,9 @@ bool PermissionStore::remove(const QString &origin, const QString &key)
     const qsizetype removed = entries_.removeIf(
         [&](const Entry &entry) { return entry.origin == origin && entry.key == key; });
     if (removed == 0) return false;
+    ledger_.forget(origin, key);
     save();
+    saveLedger();
     emit changed();
     return true;
 }
@@ -99,7 +111,9 @@ void PermissionStore::clear()
 {
     if (entries_.isEmpty()) return;
     entries_.clear();
+    ledger_.clear();
     save();
+    saveLedger();
     emit changed();
 }
 
@@ -122,6 +136,50 @@ void PermissionStore::load()
             entries_.append({origin, key, PermissionDecision::Deny});
         }
     }
+    if (const auto usage = readJsonFile(ledgerPath_)) ledger_ = privacy::PermissionLedger::fromJson(*usage);
+    // Rules that predate the ledger start counting now: nothing is revoked retroactively.
+    ledger_.seedMissing(allowedMap(), QDateTime::currentMSecsSinceEpoch());
+}
+
+privacy::PermissionLedger::AllowedMap PermissionStore::allowedMap() const
+{
+    privacy::PermissionLedger::AllowedMap map;
+    for (const Entry &entry : entries_) {
+        if (entry.decision == PermissionDecision::Allow) map[entry.origin].append(entry.key);
+    }
+    return map;
+}
+
+void PermissionStore::saveLedger() const
+{
+    if (!ledgerPath_.isEmpty()) writeJsonAtomic(ledgerPath_, ledger_.toJson());
+}
+
+void PermissionStore::touch(const QUrl &origin, const QString &key)
+{
+    ledger_.touch(originKey(origin), key, QDateTime::currentMSecsSinceEpoch());
+    saveLedger();
+}
+
+bool PermissionStore::allowTemporarily(const QUrl &origin, const QString &key, qint64 durationMs)
+{
+    if (durationMs <= 0 || !set(origin, key, PermissionDecision::Allow)) return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    ledger_.onGranted(originKey(origin), key, now, now + durationMs);
+    saveLedger();
+    return true;
+}
+
+std::optional<privacy::PermissionLedger::Entry> PermissionStore::usage(const QString &origin, const QString &key) const
+{
+    return ledger_.entry(origin, key);
+}
+
+QList<std::pair<QString, QString>> PermissionStore::sweep(int unusedDays)
+{
+    const auto due = ledger_.due(QDateTime::currentMSecsSinceEpoch(), unusedDays, allowedMap());
+    for (const auto &[origin, key] : due) remove(origin, key);
+    return due;
 }
 
 void PermissionStore::save() const

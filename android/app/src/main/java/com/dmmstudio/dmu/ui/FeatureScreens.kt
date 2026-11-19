@@ -379,6 +379,24 @@ fun PasswordsScreen(vm: BrowserViewModel, s: Settings) {
             )
         }
         HorizontalDivider()
+        val report = remember(items) { vm.auditReport(items) }
+        if (items.isNotEmpty()) {
+            val text = if (report.issueCount == 0) "Аудит: проблем не знайдено"
+            else "Аудит: повторних ${report.reused.sumOf { it.size }} · слабких ${report.weak.size} · старих ${report.old.size} · без пароля ${report.empty.size}"
+            Text(text, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 13.sp, color = if (report.issueCount == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+        }
+        Row(Modifier.padding(horizontal = 8.dp)) {
+            TextButton(onClick = { vm.beginExport() }, enabled = items.isNotEmpty()) { Text("Експорт (зашифр.)") }
+            TextButton(onClick = { vm.beginImport() }) { Text("Імпорт") }
+        }
+        HorizontalDivider()
+        val flagged = remember(report) {
+            buildMap<Long, String> {
+                report.reused.flatten().forEach { put(it.id, "повторюється") }
+                report.weak.forEach { put(it.id, "слабкий") }
+                report.old.forEach { putIfAbsent(it.id, "старий (понад рік)") }
+            }
+        }
         if (items.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Збережених паролів немає") }
         } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
@@ -386,6 +404,7 @@ fun PasswordsScreen(vm: BrowserViewModel, s: Settings) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Text(c.host, style = MaterialTheme.typography.titleSmall)
                     Text(c.username.ifBlank { "(без імені)" }, fontSize = 14.sp)
+                    flagged[c.id]?.let { Text("⚠ $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (c.id in revealed) c.password else "••••••••••", Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         TextButton(onClick = { revealed = if (c.id in revealed) revealed - c.id else revealed + c.id }) { Text(if (c.id in revealed) "Сховати" else "Показати") }
@@ -402,6 +421,7 @@ fun PasswordsScreen(vm: BrowserViewModel, s: Settings) {
         if (items.isNotEmpty()) TextButton(onClick = { confirmClear = true }, modifier = Modifier.padding(8.dp)) { Text("Видалити всі паролі") }
     }
     if (addDialog) AddCredentialDialog(vm) { addDialog = false }
+    vm.vaultTransfer?.let { VaultTransferDialog(vm, it) }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -561,5 +581,30 @@ private fun ClearDataDialog(vm: BrowserViewModel) {
             ) { Text("Очистити") }
         },
         dismissButton = { TextButton(onClick = { vm.clearDataDialog = false }) { Text("Скасувати") } },
+    )
+}
+
+@Composable
+private fun VaultTransferDialog(vm: BrowserViewModel, transfer: BrowserViewModel.VaultTransfer) {
+    var pass by remember(transfer) { mutableStateOf("") }
+    var repeat by remember(transfer) { mutableStateOf("") }
+    val export = transfer is BrowserViewModel.VaultTransfer.Export
+    val valid = if (export) pass.length >= com.dmmstudio.dmu.core.VaultCrypto.MIN_PASSPHRASE && pass == repeat else pass.isNotEmpty()
+    AlertDialog(
+        onDismissRequest = { vm.vaultTransfer = null },
+        title = { Text(if (export) "Експорт паролів" else "Імпорт паролів") },
+        text = {
+            Column {
+                if (export) Text("Файл шифрується AES-256-GCM; ключ виводиться з парольної фрази (PBKDF2). Без фрази файл не відновити. Мінімум ${com.dmmstudio.dmu.core.VaultCrypto.MIN_PASSPHRASE} символів.", fontSize = 12.sp)
+                OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Парольна фраза") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.padding(top = 8.dp))
+                if (export) OutlinedTextField(repeat, { repeat = it }, singleLine = true, label = { Text("Повторіть фразу") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.padding(top = 6.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = {
+                if (transfer is BrowserViewModel.VaultTransfer.Import) vm.importVault(transfer.text, pass) else vm.exportVault(pass)
+            }) { Text(if (export) "Експортувати" else "Імпортувати") }
+        },
+        dismissButton = { TextButton(onClick = { vm.vaultTransfer = null }) { Text("Скасувати") } },
     )
 }

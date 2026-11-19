@@ -21,10 +21,13 @@ namespace dmu {
 class PermissionPrompter;
 class SplitPane;
 
+namespace privacy { class PrivacyStatsStore; }
+
 struct TabServices {
     QWebEngineProfile *profile{};
     const Policy *policy{};
     PermissionPrompter *prompter{};
+    privacy::PrivacyStatsStore *stats{};
     BrowserPage::WindowFactory windowFactory;
     bool devToolsAllowed{true};
 };

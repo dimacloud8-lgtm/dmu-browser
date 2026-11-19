@@ -1,6 +1,8 @@
 #include "browser_page.h"
 
 #include "core/url_utils.h"
+#include "privacy/site_utils.h"
+#include "privacy/stats_store.h"
 
 #include <QDesktopServices>
 #include <QMessageBox>
@@ -31,6 +33,27 @@ BrowserPage::BrowserPage(QWebEngineProfile *profile, const Policy *policy, QObje
     : QWebEnginePage(profile, parent), policy_(policy)
 {
     popupWindow_.start();
+}
+
+void BrowserPage::setStatsStore(privacy::PrivacyStatsStore *store)
+{
+    stats_ = store;
+    if (!store) return;
+    connect(this, &QWebEnginePage::loadFinished, this, [this](bool ok) {
+        const QUrl current = url();
+        if (!ok || !stats_ || (current.scheme() != QLatin1String("http") && current.scheme() != QLatin1String("https"))) return;
+        stats_->recordPage(privacy::siteOf(current.host(QUrl::EncodeUnicode)), current.scheme() == QLatin1String("https"));
+    });
+}
+
+void BrowserPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel level, const QString &message, int lineNumber,
+                                           const QString &sourceId)
+{
+    if (message.startsWith(QLatin1String("dmu-fp:"))) {
+        if (stats_) stats_->recordFingerprint(privacy::siteOf(url().host(QUrl::EncodeUnicode)));
+        return; // the shield's own marker, not page output
+    }
+    QWebEnginePage::javaScriptConsoleMessage(level, message, lineNumber, sourceId);
 }
 
 void BrowserPage::showInternalHtml(const QString &html)

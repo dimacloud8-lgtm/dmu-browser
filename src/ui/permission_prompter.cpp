@@ -15,6 +15,10 @@
 namespace dmu {
 
 namespace {
+constexpr qint64 TemporaryGrantMs = 3600000;
+} // namespace
+
+namespace {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 QString keyFor(QWebEnginePermission::PermissionType type)
 {
@@ -116,13 +120,18 @@ void PermissionPrompter::handle(const QUrl &origin, const QString &key, const QS
     // A remembered answer for this site and permission is applied without asking.
     if (store_) {
         switch (store_->decision(origin, key)) {
-        case PermissionDecision::Allow: decide(true); return;
+        case PermissionDecision::Allow:
+            store_->touch(origin, key);
+            decide(true);
+            return;
         case PermissionDecision::Deny: decide(false); return;
         case PermissionDecision::Ask: break;
         }
     }
-    ask(origin, key, what, [this, origin, key, decide = std::move(decide)](bool allow, bool remember) {
-        if (remember && store_) {
+    ask(origin, key, what, [this, origin, key, decide = std::move(decide)](bool allow, bool remember, bool temporary) {
+        if (store_ && allow && temporary) {
+            store_->allowTemporarily(origin, key, TemporaryGrantMs);
+        } else if (remember && store_) {
             store_->set(origin, key, allow ? PermissionDecision::Allow : PermissionDecision::Deny);
         }
         decide(allow);
@@ -130,7 +139,7 @@ void PermissionPrompter::handle(const QUrl &origin, const QString &key, const QS
 }
 
 void PermissionPrompter::ask(const QUrl &origin, const QString &key, const QString &what,
-                             std::function<void(bool, bool)> decide)
+                             std::function<void(bool, bool, bool)> decide)
 {
     auto *box = new QMessageBox(
         QMessageBox::Question, QStringLiteral("Дозвіл для сайту"),
@@ -146,13 +155,18 @@ void PermissionPrompter::ask(const QUrl &origin, const QString &key, const QStri
         box->setCheckBox(remember);
     }
     QPushButton *deny = box->addButton(QStringLiteral("Заборонити"), QMessageBox::RejectRole);
+    // A time-limited grant is offered for sensors only.
+    static const QStringList sensors{"camera", "microphone", "camera+microphone", "geolocation"};
+    QPushButton *temporary = store_ && sensors.contains(key)
+        ? box->addButton(QStringLiteral("На 1 годину"), QMessageBox::AcceptRole) : nullptr;
     QPushButton *allow = box->addButton(QStringLiteral("Дозволити"), QMessageBox::AcceptRole);
     box->setDefaultButton(deny);
     box->setEscapeButton(deny);
 
     connect(box, &QDialog::finished, this,
-            [box, allow, remember, decide = std::move(decide)](int) {
-        decide(box->clickedButton() == allow, remember && remember->isChecked());
+            [box, allow, temporary, remember, decide = std::move(decide)](int) {
+        const bool isTemporary = temporary && box->clickedButton() == temporary;
+        decide(box->clickedButton() == allow || isTemporary, remember && remember->isChecked(), isTemporary);
     });
     box->open();
 }
