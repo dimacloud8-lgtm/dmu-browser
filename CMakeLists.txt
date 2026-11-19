@@ -13,6 +13,7 @@ option(DMU_BUILD_TESTS "Build unit tests" ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets WebEngineWidgets Network)
 
 set(DMU_CORE_SOURCES
+    src/core/downloads.cpp
     src/core/file_utils.cpp
     src/core/instance_channel.cpp
     src/core/json_io.cpp
