@@ -1098,15 +1098,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         downloadRequest = null
         try {
             val cookies = tab?.webView?.let { WebConfig.cookiesFor(it, request.mode, request.url, tab.profile) }
-            val dm = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val r = DownloadManager.Request(Uri.parse(request.url))
-                .setMimeType(request.mimeType)
-                .addRequestHeader("User-Agent", request.userAgent)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, request.fileName)
-            if (!cookies.isNullOrEmpty()) r.addRequestHeader("Cookie", cookies)
-            dm.enqueue(r)
-            toast("Завантаження: ${request.fileName}")
+            val info = com.dmmstudio.dmu.data.DownloadRequestInfo(request.userAgent, cookies, tab?.url?.takeIf { it.startsWith("http") })
+            // Приватні вкладки не залишають слідів у списку завантажень після перезапуску.
+            val persist = tab?.isRecorded != false
+            ensureNotificationPermission {
+                val id = container.downloads.enqueue(request.url, request.fileName, request.mimeType, info, persist)
+                toast(if (id != null) "Завантаження: ${request.fileName}" else "Не вдалося почати завантаження")
+            }
         } catch (e: Exception) {
             toast("Не вдалося почати завантаження")
         }
@@ -1114,7 +1112,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun confirmDownload() { downloadRequest?.let { startDownload(selected, it) } }
 
-    fun openDownloads() {
+    private var askedNotifications = false
+
+    /** Сповіщення з прогресом потребують дозволу на Android 13+; без нього завантаження все одно працює. */
+    private fun ensureNotificationPermission(then: () -> Unit) {
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (android.os.Build.VERSION.SDK_INT < 33 || askedNotifications ||
+            ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED) return then()
+        askedNotifications = true
+        val requester = requestRuntimePermissions ?: return then()
+        requester(arrayOf(permission)) { then() }
+    }
+
+    val downloads: List<com.dmmstudio.dmu.core.DownloadTask> get() = container.downloads.tasks
+    fun pauseDownload(id: String) = container.downloads.pause(id)
+    fun resumeDownload(id: String) = container.downloads.resume(id)
+    fun cancelDownload(id: String) = container.downloads.cancel(id)
+    fun removeDownload(id: String) = container.downloads.remove(id)
+    fun clearFinishedDownloads() = container.downloads.clearFinished()
+    fun pauseAllDownloads() = container.downloads.pauseAll()
+    fun applyDownloadConfig() = container.downloads.applyConfig()
+
+    fun openDownloads() { overlay = Overlay.Downloads }
+
+    /** Відкриває готовий файл системним застосунком (лише коли відомий content:// з MediaStore). */
+    fun openDownloadedFile(task: com.dmmstudio.dmu.core.DownloadTask) {
+        if (task.uri.isEmpty()) return toast(if (task.location.isNotEmpty()) "Файл: ${task.location}" else "Файл недоступний")
+        launchExternal(
+            Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(task.uri), task.mime)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        )
+    }
+
+    /** Системний список завантажень (файли, збережені цим менеджером, у ньому теж видно). */
+    fun openSystemDownloads() {
         launchExternal(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 

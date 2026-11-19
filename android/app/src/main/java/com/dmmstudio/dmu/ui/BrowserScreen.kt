@@ -136,6 +136,7 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             Overlay.Workspaces -> WorkspacesScreen(vm)
             Overlay.Offline -> OfflineScreen(vm)
             Overlay.Gestures -> GesturesScreen(vm)
+            Overlay.Downloads -> DownloadsScreen(vm)
             else -> BrowserChrome(vm, settings)
         }
     }

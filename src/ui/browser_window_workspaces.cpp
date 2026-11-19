@@ -3,10 +3,12 @@
 
 #include "browser_page.h"
 #include "browser_tab.h"
+#include "tab_widget.h"
 #include "core/json_io.h"
 #include "net/download_manager.h"
 #include "privacy/site_utils.h"
 
+#include <QColor>
 #include <QCursor>
 #include <QDateTime>
 #include <QDir>
@@ -15,6 +17,7 @@
 #include <QIcon>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QPalette>
 #include <QPixmap>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -33,7 +36,7 @@ namespace {
 constexpr int StatusMs = 5000;
 const char GroupProperty[] = "dmuGroup";
 
-const QList<QColor> &palette()
+const QList<QColor> &groupPalette()
 {
     static const QList<QColor> colors{QColor(0x1A73E8), QColor(0xD93025), QColor(0x188038), QColor(0xB06000),
                                       QColor(0x9334E6), QColor(0xE8710A), QColor(0x12B5CB), QColor(0x5F6368)};
@@ -129,7 +132,7 @@ void BrowserWindow::applyGroupStyle(BrowserTab *tab)
     if (index < 0) return;
     const auto group = groups_.get(groupOf(tab));
     QTabBar *bar = tabs_->tabBar();
-    bar->setTabTextColor(index, group ? palette().at(group->color) : bar->palette().color(QPalette::WindowText));
+    bar->setTabTextColor(index, group ? groupPalette().at(group->color) : bar->palette().color(QPalette::WindowText));
     if (group) bar->setTabToolTip(index, group->name + (group->category.isEmpty() ? QString() : QStringLiteral(" · ") + group->category));
 }
 
@@ -141,7 +144,7 @@ void BrowserWindow::addGroupMenu(QMenu *menu, BrowserTab *tab)
         action->setCheckable(true);
         action->setChecked(groupOf(tab) == g.id);
         QPixmap dot(12, 12);
-        dot.fill(palette().at(g.color));
+        dot.fill(groupPalette().at(g.color));
         action->setIcon(QIcon(dot));
         connect(action, &QAction::triggered, this, [this, tab, id = g.id] {
             tab->setProperty(GroupProperty, id);

@@ -1,6 +1,17 @@
+# У роботі: пакет 3 (v0.17.0)
+
+## Advanced Download Manager (Android)
+- Власний менеджер: паралельні частини одного файлу (HTTP Range, 1–8), пауза/відновлення (докачування з місця зупинки; без Range — спочатку), черга (1–5 файлів одночасно), загальний ліміт швидкості (до 10 МБ/с), автосортування за типом у `Download/DMU/{Images,Video,Audio,Documents,Archives,Apps,Other}` (Android 10+ через MediaStore; Android 8–9 — каталог застосунку).
+- Сервіс на передньому плані зі сповіщенням про прогрес; перенаправлення обробляються вручну (без https→http, cookie лише для початкового хоста); `If-Range` захищає від докачування змінного файлу.
+- Приватні вкладки не залишають записів після перезапуску; у Tor-вкладках завантаження, як і раніше, вимкнені.
+- Екран «Завантаження» (меню ⋮): прогрес, швидкість, залишок часу, пауза/продовження/скасування, параметри.
+- Ядро: `core/Downloads.kt`, тести `DownloadsTest` (11). Рушій: `data/DownloadEngine.kt`, `data/DownloadService.kt`.
+- Не зроблено: Windows-версія (потрібен власний рушій на QNetworkAccessManager); Smart Video Player; Text-to-Speech.
+
 # Зміни v0.16.1
 
 ## Виправлено
+- Збірка Windows/Linux: `browser_window_workspaces.cpp` — додано `#include "tab_widget.h"` (неповний тип `dmu::TabWidget`), функцію `palette()` перейменовано на `groupPalette()` (затінювалася `QWidget::palette()`), додано `<QColor>`/`<QPalette>`.
 - Збірка Android: конфлікт JVM-сигнатури `setGestureConfig` у `BrowserViewModel` (властивість `gestureConfig` з `private set` і однойменна функція). Функцію перейменовано на `updateGestureConfig`, виклики в `GestureNav.kt` оновлено.
 
 # Зміни v0.16.0 — пакет «Вкладки і офлайн»

@@ -33,7 +33,13 @@ data class Settings(
     val fingerprintProtection: Boolean = true,       // farble canvas/audio/WebGL/hardware fingerprints
     val approximateLocation: Boolean = false,        // coarsen geolocation given to sites
     val permissionAutoRevokeDays: Int = 30,          // 0 = never; idle "allow" rules are revoked after N days
+    val downloadParts: Int = 4,                      // 1..8 parallel parts per file
+    val downloadConcurrent: Int = 3,                 // 1..5 files at once
+    val downloadLimitKbps: Int = 0,                  // 0 = unlimited
+    val downloadAutoSort: Boolean = true,            // sort finished files into category folders
 ) {
+    fun downloadConfig() = DownloadConfig(downloadParts, downloadConcurrent, downloadLimitKbps, downloadAutoSort).normalized()
+
     fun toJson(): String = Json.stringify(
         linkedMapOf(
             "homepage" to homepage, "searchEngine" to searchEngine, "httpsOnly" to httpsOnly,
@@ -46,6 +52,8 @@ data class Settings(
             "backgroundDim" to backgroundDim, "forceZoom" to forceZoom, "offerSavePasswords" to offerSavePasswords,
             "profiles" to profiles, "fingerprintProtection" to fingerprintProtection,
             "approximateLocation" to approximateLocation, "permissionAutoRevokeDays" to permissionAutoRevokeDays,
+            "downloadParts" to downloadParts, "downloadConcurrent" to downloadConcurrent,
+            "downloadLimitKbps" to downloadLimitKbps, "downloadAutoSort" to downloadAutoSort,
         )
     )
 
@@ -89,6 +97,10 @@ data class Settings(
                 fingerprintProtection = o["fingerprintProtection"].asBool(d.fingerprintProtection),
                 approximateLocation = o["approximateLocation"].asBool(d.approximateLocation),
                 permissionAutoRevokeDays = o["permissionAutoRevokeDays"].asInt(d.permissionAutoRevokeDays).coerceIn(0, 365),
+                downloadParts = o["downloadParts"].asInt(d.downloadParts).coerceIn(1, DownloadConfig.MAX_PARTS),
+                downloadConcurrent = o["downloadConcurrent"].asInt(d.downloadConcurrent).coerceIn(1, DownloadConfig.MAX_CONCURRENT),
+                downloadLimitKbps = o["downloadLimitKbps"].asInt(d.downloadLimitKbps).coerceIn(0, DownloadConfig.MAX_LIMIT_KBPS),
+                downloadAutoSort = o["downloadAutoSort"].asBool(d.downloadAutoSort),
             )
         }
     }

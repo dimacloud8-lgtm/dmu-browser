@@ -45,6 +45,11 @@ class AppContainer(context: Context) {
     val offlineFile = File(profileDir, "offline.json")
     val offlineDir = File(profileDir, "offline")
     val vault = PasswordVault(File(profileDir, "vault.bin"))
+    val downloads = DownloadEngine(
+        context.applicationContext, File(profileDir, "downloads.json"), File(profileDir, "downloads"),
+        config = { settings.effective.value.downloadConfig() },
+        onActiveChanged = { active -> if (active) DownloadService.start(context.applicationContext) },
+    )
 }
 
 /** Policy comes from Android managed configuration (key `policy_json`). Invalid policy => fail closed. */
