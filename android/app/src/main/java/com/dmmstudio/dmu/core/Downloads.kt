@@ -172,7 +172,8 @@ class SpeedLimiter(private val clock: () -> Long = System::nanoTime) {
 
 /** Розбір заголовків відповіді сервера. */
 object DownloadHeaders {
-    /** "bytes 0-0/12345" -> 12345; "bytes 0-0/*" -> -1. */
+    // Приклад: "bytes 0-0/12345" -> 12345; невідомий розмір (зірочка після слеша) -> -1.
+    // Не писати слеш із зірочкою в KDoc: Kotlin трактує це як вкладений коментар.
     fun totalFromContentRange(value: String?): Long {
         val total = value?.substringAfter('/', "")?.trim().orEmpty()
         return total.toLongOrNull()?.takeIf { it >= 0 } ?: -1
