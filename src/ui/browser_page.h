@@ -23,6 +23,9 @@ public:
 
     // Records page loads and fingerprinting attempts (markers from the shield script). Null = off.
     void setStatsStore(privacy::PrivacyStatsStore *store);
+    // Folder with saved offline copies (.mhtml); the only place a main-frame file: URL may load from. Empty = none.
+    static void setOfflineDirectory(const QString &path);
+    static bool isOfflineCopy(const QUrl &url);
 
     // Loads trusted, app-generated HTML (start page, block page).
     void showInternalHtml(const QString &html);

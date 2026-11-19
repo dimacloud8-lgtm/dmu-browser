@@ -28,6 +28,9 @@ class TabState(
     var sleeping by mutableStateOf(false)
     var blockedRequests by mutableIntStateOf(0)
 
+    /** Tab group id ([com.dmmstudio.dmu.core.TabGroups.NO_GROUP] = none). */
+    var groupId by mutableIntStateOf(0)
+
     /** Per-tab text zoom in percent; 0 = use the global setting. */
     var zoom by mutableIntStateOf(0)
 

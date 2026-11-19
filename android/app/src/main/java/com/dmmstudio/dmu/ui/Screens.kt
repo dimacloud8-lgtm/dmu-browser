@@ -38,6 +38,8 @@ import com.dmmstudio.dmu.browser.BrowserViewModel
 import com.dmmstudio.dmu.browser.Overlay
 import com.dmmstudio.dmu.browser.SitePermission
 import com.dmmstudio.dmu.browser.TabMode
+import com.dmmstudio.dmu.core.TabGroups
+import com.dmmstudio.dmu.core.TabSections
 import com.dmmstudio.dmu.core.UrlUtils
 
 @Composable
@@ -56,6 +58,7 @@ fun TabSwitcher(vm: BrowserViewModel) {
     val visible = vm.tabs.filter { it.mode == group }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Вкладки", onBack = { vm.overlay = Overlay.None }) {
+            if (group == TabMode.Normal) TextButton(onClick = { vm.overlay = Overlay.Workspaces }) { Text("Простори") }
             TextButton(onClick = { vm.closeAll(group) }, enabled = visible.isNotEmpty()) { Text("Закрити всі") }
         }
         Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -71,26 +74,13 @@ fun TabSwitcher(vm: BrowserViewModel) {
                 )
             }
         }
+        val sections = if (group == TabMode.Normal)
+            TabSections.build(TabGroups(vm.groupList), visible.map { it.id }) { id -> visible.first { it.id == id }.groupId }
+        else listOf(TabSections.Section(null, visible.map { it.id }))
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            items(visible, key = { it.id }) { tab ->
-                val selected = tab.id == vm.selectedId
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
-                        .clickable { vm.selectTab(tab); if (vm.selectedId == tab.id) vm.overlay = Overlay.None }
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            (if (tab.sleeping) "💤 " else "") + tab.title.ifBlank { UrlUtils.displayText(tab.url).ifBlank { "Нова вкладка" } },
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(UrlUtils.displayText(tab.url), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                    }
-                    TextButton(onClick = { vm.closeTab(tab) }) { Text("✕") }
-                }
+            sections.forEach { section ->
+                if (group == TabMode.Normal && (section.group != null || sections.size > 1)) item(key = "g" + (section.group?.id ?: 0)) { GroupHeader(vm, section.group) }
+                items(visible.filter { it.id in section.tabIds }, key = { it.id }) { tab -> TabSwitcherRow(vm, tab, groupable = group == TabMode.Normal) }
             }
         }
         Button(

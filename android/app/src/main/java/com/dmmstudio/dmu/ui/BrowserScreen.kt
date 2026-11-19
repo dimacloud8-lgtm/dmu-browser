@@ -133,6 +133,9 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             Overlay.Passwords -> PasswordsScreen(vm, settings)
             Overlay.Privacy -> PrivacyDashboardScreen(vm)
             Overlay.Qr -> QrScreen(vm)
+            Overlay.Workspaces -> WorkspacesScreen(vm)
+            Overlay.Offline -> OfflineScreen(vm)
+            Overlay.Gestures -> GesturesScreen(vm)
             else -> BrowserChrome(vm, settings)
         }
     }
@@ -147,6 +150,8 @@ private fun BrowserChrome(vm: BrowserViewModel, settings: Settings) {
         if (tab.loading) {
             LinearProgressIndicator(progress = { tab.progress / 100f }, modifier = Modifier.fillMaxWidth().height(2.dp))
         } else Box(Modifier.height(2.dp))
+        // Thin strip below the address bar: swipes and double tap (the page itself keeps its own scrolling).
+        Box(Modifier.fillMaxWidth().height(10.dp).gestureNav(doubleTap = true, onGesture = vm::performGesture))
 
         if (vm.findVisible) FindBar(vm)
         TranslateBar(vm, tab, settings)
@@ -155,6 +160,7 @@ private fun BrowserChrome(vm: BrowserViewModel, settings: Settings) {
             when {
                 tab.crashed -> CrashedPage(vm, tab)
                 tab.isStartPage -> StartPage(vm, tab, settings)
+                vm.splitVisible -> SplitHost(vm)
                 else -> WebHost(vm, tab)
             }
         }
@@ -257,7 +263,7 @@ private fun AddressBar(vm: BrowserViewModel, tab: TabState, modifier: Modifier) 
 @Composable
 private fun BottomBar(vm: BrowserViewModel, tab: TabState) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().gestureNav(doubleTap = false, onGesture = vm::performGesture).padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         BarButton("‹", !tab.isStartPage, dim = !tab.canGoBack) { vm.goBack(tab) }
         BarButton("›", !tab.isStartPage, dim = !tab.canGoForward) { vm.goForward(tab) }
         BarButton(if (tab.loading) "✕" else "⟳", !tab.isStartPage) { vm.reload(tab) }
@@ -300,12 +306,17 @@ private fun ChromeMenu(vm: BrowserViewModel, tab: TabState, expanded: Boolean, d
         add(item("Друк / PDF", hasPage) { vm.print(tab) })
         add(item("Знімок екрана", hasPage && !tab.isIsolated) { vm.takeScreenshot() })
         add(item("Зберегти сторінку", hasPage && !tab.isIsolated) { vm.savePage() })
+        add(item("Зберегти офлайн", hasPage && tab.isRecorded) { vm.saveOffline(tab) })
+        add(item("Офлайн-сторінки") { vm.overlay = Overlay.Offline })
+        add(item("Жести") { vm.overlay = Overlay.Gestures })
+        add(item(if (vm.split.active) "Закрити розділений екран" else "Розділити екран", tab.mode != TabMode.Tor) { vm.toggleSplit() })
         add(item("Поділитися", hasPage && tab.mode != TabMode.Tor) { vm.share(tab) })
         add(item("Заповнити пароль", hasPage && tab.mode == TabMode.Normal && vm.policy.allowPasswordSaving) { vm.fillPassword() })
         add(item("Паролі", tab.mode == TabMode.Normal && vm.policy.allowPasswordSaving) { vm.openPasswords() })
         add(item("Профілі", vm.policy.allowPrivateTabs) { vm.overlay = Overlay.Profiles })
         add(item("Панель приватності") { vm.overlay = Overlay.Privacy })
         add(item("QR-код") { vm.openQr() })
+        add(item("Робочі простори") { vm.overlay = Overlay.Workspaces })
         add(item("Дозволи сайтів") { vm.overlay = Overlay.Permissions })
         add(item("Cookie та дані сайтів") { vm.overlay = Overlay.SiteData })
         add(item("Очистити дані…") { vm.clearDataDialog = true })

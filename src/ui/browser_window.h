@@ -3,7 +3,10 @@
 #include "core/launch_options.h"
 #include "core/policy.h"
 #include "core/settings.h"
+#include "tabs/offline_catalog.h"
+#include "tabs/tab_groups.h"
 
+#include <QHash>
 #include <QList>
 #include <QPixmap>
 #include <QPointer>
@@ -29,6 +32,8 @@ class QFrame;
 class QTimer;
 class QNetworkAccessManager;
 class QPushButton;
+
+class QWebEngineDownloadRequest;
 
 namespace dmu {
 
@@ -80,6 +85,25 @@ private:
     void closeTab(int index);
     void reopenClosedTab();
     void showTabMenu(int index, const QPoint &globalPos);
+
+    // tab groups, workspaces, offline copies (browser_window_workspaces.cpp)
+    void loadTabOrganizer();
+    void saveGroups();
+    void restoreGroupAssignments();
+    void applyGroupStyle(BrowserTab *tab);
+    void addGroupMenu(QMenu *menu, BrowserTab *tab);
+    void showWorkspacesMenu();
+    tabs::Workspace snapshotWorkspace(const QString &id, const QString &name, int color) const;
+    void saveWorkspace(const QString &name, int color);
+    void switchWorkspace(const QString &id);
+    void persistWorkspaces();
+    bool interceptOfflineDownload(QWebEngineDownloadRequest *request);
+    void saveOffline(BrowserTab *tab, bool automatic);
+    void persistOffline();
+    void showOfflineMenu();
+    void openOfflineCopy(const tabs::OfflineEntry &entry, BrowserTab *into = nullptr);
+    void onTabLoadFinished(BrowserTab *tab, bool ok);
+    QString offlineDir() const;
     void setupTranslateBar(QWidget *parent);
     QNetworkAccessManager *translateNetwork();
     void translateTab(BrowserTab *tab, const QString &language);
@@ -201,6 +225,10 @@ private:
     QStringListModel *completions_{};
 
     QStringList closedTabs_;
+    tabs::TabGroups groups_;
+    tabs::WorkspaceStore workspaces_;
+    tabs::OfflineCatalog offline_;
+    QHash<QString, tabs::OfflineEntry> offlineInFlight_;  // target path -> entry being written
     QTimer sessionTimer_;
     QTimer permissionSweepTimer_;
     privacy::PrivacyStatsStore *privacyStats_{};

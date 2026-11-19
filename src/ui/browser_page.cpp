@@ -1,3 +1,4 @@
+#include <QFileInfo>
 #include "browser_page.h"
 
 #include "core/url_utils.h"
@@ -33,6 +34,24 @@ BrowserPage::BrowserPage(QWebEngineProfile *profile, const Policy *policy, QObje
     : QWebEnginePage(profile, parent), policy_(policy)
 {
     popupWindow_.start();
+}
+
+static QString &offlineDirectory()
+{
+    static QString path;
+    return path;
+}
+
+void BrowserPage::setOfflineDirectory(const QString &path)
+{
+    offlineDirectory() = path.isEmpty() ? QString() : QFileInfo(path).canonicalFilePath();
+}
+
+bool BrowserPage::isOfflineCopy(const QUrl &url)
+{
+    if (!url.isLocalFile() || offlineDirectory().isEmpty()) return false;
+    const QFileInfo info(url.toLocalFile());
+    return info.isFile() && info.suffix() == QLatin1String("mhtml") && info.canonicalPath() == offlineDirectory();
 }
 
 void BrowserPage::setStatsStore(privacy::PrivacyStatsStore *store)
@@ -95,6 +114,7 @@ bool BrowserPage::acceptNavigationRequest(const QUrl &url, NavigationType type,
         if (answer == QMessageBox::Yes) QDesktopServices::openUrl(url);
         return false;
     }
+    if (isOfflineCopy(url)) return true;
     if (!url::isMainFrameSchemeAllowed(url)) {
         emit navigationBlocked(url);
         return false;

@@ -40,6 +40,10 @@ class AppContainer(context: Context) {
     val stats = StatsRepository(File(profileDir, "privacy_stats.json"), scope)
     val filters = FilterRepository(File(profileDir, "filters.txt"), policyRepo.policy)
     val sessionFile = File(profileDir, "session.json")
+    val workspacesFile = File(profileDir, "workspaces.json")
+    val gesturesFile = File(profileDir, "gestures.json")
+    val offlineFile = File(profileDir, "offline.json")
+    val offlineDir = File(profileDir, "offline")
     val vault = PasswordVault(File(profileDir, "vault.bin"))
 }
 
@@ -278,15 +282,26 @@ class FilterRepository(private val file: File, policy: Policy) {
 
 /** Convenience for session persistence (normal tabs only). */
 object SessionCodec {
-    data class Saved(val urls: List<String>, val titles: List<String>, val selected: Int)
+    data class Saved(
+        val urls: List<String>, val titles: List<String>, val selected: Int,
+        val groups: List<Map<String, Any?>> = emptyList(), val assign: List<Int> = emptyList(),
+    )
 
-    fun encode(urls: List<String>, titles: List<String>, selected: Int): String =
-        Json.stringify(mapOf("urls" to urls, "titles" to titles, "selected" to selected))
+    fun encode(
+        urls: List<String>, titles: List<String>, selected: Int,
+        groups: List<Map<String, Any?>> = emptyList(), assign: List<Int> = emptyList(),
+    ): String = Json.stringify(mapOf("urls" to urls, "titles" to titles, "selected" to selected, "groups" to groups, "assign" to assign))
 
     fun decode(json: String): Saved? {
         val o = Json.parseOrNull(json) as? Map<*, *> ?: return null
         val urls = (o["urls"] as? List<*>)?.filterIsInstance<String>() ?: return null
         val titles = (o["titles"] as? List<*>)?.filterIsInstance<String>().orEmpty()
-        return Saved(urls, titles + List((urls.size - titles.size).coerceAtLeast(0)) { "" }, (o["selected"] as? Number)?.toInt() ?: 0)
+        @Suppress("UNCHECKED_CAST")
+        val groups = (o["groups"] as? List<*>)?.filterIsInstance<Map<String, Any?>>().orEmpty()
+        val assign = (o["assign"] as? List<*>)?.map { (it as? Number)?.toInt() ?: 0 }.orEmpty()
+        return Saved(
+            urls, titles + List((urls.size - titles.size).coerceAtLeast(0)) { "" }, (o["selected"] as? Number)?.toInt() ?: 0,
+            groups, assign + List((urls.size - assign.size).coerceAtLeast(0)) { 0 },
+        )
     }
 }

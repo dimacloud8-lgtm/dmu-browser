@@ -52,7 +52,7 @@ class ShotResult(val uri: Uri?, val label: String)
 
 class LinkMenu(val url: String?, val imageUrl: String?, val mode: TabMode)
 
-enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions, About, Appearance, SiteData, Profiles, Passwords, Privacy, Qr }
+enum class Overlay { None, Tabs, Menu, History, Bookmarks, Settings, Permissions, About, Appearance, SiteData, Profiles, Passwords, Privacy, Qr, Workspaces, Offline, Gestures }
 
 /** Result of the navigation policy check, shared by address-bar loads and WebView callbacks. */
 sealed interface Nav {

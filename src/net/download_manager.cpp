@@ -20,6 +20,7 @@ DownloadManager::DownloadManager(QWidget *dialogParent, QObject *parent)
 void DownloadManager::handleDownload(QWebEngineDownloadRequest *request)
 {
     if (!request) return;
+    if (interceptor_ && interceptor_(request)) return;
     if (!config_.allowed) {
         request->cancel();
         emit message(QStringLiteral("Завантаження заборонені політикою."));

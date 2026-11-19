@@ -39,6 +39,8 @@ set(DMU_CORE_SOURCES
     src/privacy/qr_content.cpp
     src/privacy/vault_crypto.cpp
     src/privacy/stats_store.cpp
+    src/tabs/tab_groups.cpp
+    src/tabs/offline_catalog.cpp
 )
 
 # QR codes: zxing-cpp (Apache-2.0), built from source as a static library.
@@ -86,6 +88,7 @@ qt_add_executable(DMU
     src/ui/browser_tab.cpp
     src/ui/permissions_dialog.cpp
     src/ui/privacy_dashboard_dialog.cpp
+    src/ui/browser_window_workspaces.cpp
     src/ui/qr_codec.cpp
     src/ui/qr_dialog.cpp
     src/ui/tab_search_dialog.cpp

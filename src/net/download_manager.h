@@ -2,6 +2,7 @@
 
 #include <QList>
 #include <QObject>
+#include <functional>
 #include <QPointer>
 #include <QString>
 
@@ -35,6 +36,8 @@ public:
 
     void setConfig(const Config &config) { config_ = config; }
     void handleDownload(QWebEngineDownloadRequest *request);
+    // Called first for every request; returning true means the request was handled elsewhere.
+    void setInterceptor(std::function<bool(QWebEngineDownloadRequest *)> interceptor) { interceptor_ = std::move(interceptor); }
 
     const QList<DownloadRecord> &records() const { return records_; }
     int activeCount() const;
@@ -56,6 +59,7 @@ signals:
     void changed();
 
 private:
+    std::function<bool(QWebEngineDownloadRequest *)> interceptor_;
     int indexOf(const QWebEngineDownloadRequest *request) const;
     void update(const QWebEngineDownloadRequest *request);
 

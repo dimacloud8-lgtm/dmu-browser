@@ -113,6 +113,7 @@ private fun LinkDialog(vm: BrowserViewModel, menu: LinkMenu) {
                 if (menu.url != null) {
                     TextButton(onClick = { vm.openLinkInNewTab(menu, background = false); close() }) { Text("Відкрити в новій вкладці") }
                     TextButton(onClick = { vm.openLinkInNewTab(menu, background = true); close() }) { Text("Відкрити у фоновій вкладці") }
+                    if (menu.mode != TabMode.Tor) TextButton(onClick = { vm.openLinkInOtherPane(menu); close() }) { Text("Відкрити в сусідній панелі") }
                 }
                 TextButton(onClick = {
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)

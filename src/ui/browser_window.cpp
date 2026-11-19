@@ -500,6 +500,9 @@ void BrowserWindow::setupActions()
     add(createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
     add(createAction("Панель приватності…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { showPrivacyDashboard(); }));
     add(createAction("QR-код…", {}, [this] { showQrDialog(); }));
+    add(createAction("Робочі простори…", QKeySequence(), [this] { showWorkspacesMenu(); }));
+    add(createAction("Зберегти офлайн", {}, tab([this](BrowserTab *t) { saveOffline(t, false); })));
+    add(createAction("Офлайн-сторінки…", {}, [this] { showOfflineMenu(); }));
     add(createAction("Дозволи сайтів…", {}, [this] { openPermissions(); }));
     add(createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
     add(createAction("Оформлення…", {}, [this] { openAppearance(); }));
@@ -652,6 +655,7 @@ void BrowserWindow::wireTab(BrowserTab *tab)
     connect(tab->page(), &QWebEnginePage::loadFinished, this, [this, tab](bool ok) {
         if (ok) offerTranslation(tab);
         if (tab == currentTab()) refreshTranslateBar();
+        onTabLoadFinished(tab, ok);
     });
     connect(tab->view(), &QWebEngineView::loadStarted, this, [this, tab] {
         if (tab == currentTab()) { refreshTranslateBar(); updateReaderButton(); }
@@ -970,6 +974,7 @@ void BrowserWindow::showTabMenu(int index, const QPoint &globalPos)
     menu.addAction(QStringLiteral("Копіювати адресу"), this, [tab] {
         QGuiApplication::clipboard()->setText(tab->url().toString(QUrl::FullyEncoded));
     })->setEnabled(!tab->isInternal());
+    addGroupMenu(&menu, tab);
     menu.addSeparator();
     menu.addAction(QStringLiteral("Закрити"), this, [this, tab] { closeTab(tabs_->indexOf(tab)); });
     menu.addAction(QStringLiteral("Закрити інші"), this, [this, tab] {
@@ -1026,6 +1031,7 @@ void BrowserWindow::goHome(BrowserTab *tab)
 
 void BrowserWindow::startInitialTabs()
 {
+    loadTabOrganizer();
     if (!options_.urls.isEmpty()) {
         for (const QUrl &url : options_.urls) openTab(url);
         return;
@@ -1043,6 +1049,7 @@ void BrowserWindow::startInitialTabs()
             }
         }
         if (!urls.isEmpty()) {
+            restoreGroupAssignments();
             tabs_->setCurrentIndex(qBound(0, current, static_cast<int>(tabs_->count()) - 1));
             activateCurrentTab();
             return;
@@ -1626,6 +1633,7 @@ void BrowserWindow::saveSession()
     }
     writeJsonAtomic(sessionPath(), QJsonDocument(QJsonObject{
         {"tabs", urls}, {"pinned", pinned}, {"current", tabs_->currentIndex()}}));
+    saveGroups();
 }
 
 QStringList BrowserWindow::loadSession(int *currentIndex, QStringList *pinned) const

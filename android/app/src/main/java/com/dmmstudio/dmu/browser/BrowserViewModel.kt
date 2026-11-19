@@ -73,7 +73,19 @@ import com.dmmstudio.dmu.core.PermissionRules
 import com.dmmstudio.dmu.core.Policy
 import com.dmmstudio.dmu.core.ProfileNames
 import com.dmmstudio.dmu.core.Reader
+import com.dmmstudio.dmu.core.OfflineCatalog
+import com.dmmstudio.dmu.core.OfflineEntry
+import com.dmmstudio.dmu.core.GestureAction
+import com.dmmstudio.dmu.core.GestureConfig
+import com.dmmstudio.dmu.core.GestureKind
 import com.dmmstudio.dmu.core.Settings
+import com.dmmstudio.dmu.core.SplitLayout
+import com.dmmstudio.dmu.core.SavedGroup
+import com.dmmstudio.dmu.core.SavedTab
+import com.dmmstudio.dmu.core.TabGroup
+import com.dmmstudio.dmu.core.TabGroups
+import com.dmmstudio.dmu.core.Workspace
+import com.dmmstudio.dmu.core.WorkspaceStore
 import com.dmmstudio.dmu.core.Translate
 import com.dmmstudio.dmu.core.UrlUtils
 import com.dmmstudio.dmu.core.isNavigationAllowed
@@ -202,12 +214,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // ---------- tabs ----------
 
     private fun restoreOrStart() {
+        loadWorkspaces()
+        loadOffline()
+        gestureConfig = AtomicFileRead.text(container.gesturesFile)?.let(GestureConfig::fromJson) ?: GestureConfig.DEFAULT
         val saved = if (settings.restoreSession) {
             AtomicFileRead.text(container.sessionFile)?.let(SessionCodec::decode)
         } else null
         if (saved != null && saved.urls.isNotEmpty()) {
+            groups = TabGroups.fromJsonList(saved.groups)
+            refreshGroups()
             saved.urls.forEachIndexed { i, url ->
-                tabs += TabState(nextTabId++, TabMode.Normal, url, saved.titles.getOrElse(i) { "" })
+                tabs += TabState(nextTabId++, TabMode.Normal, url, saved.titles.getOrElse(i) { "" }).also {
+                    it.groupId = saved.assign.getOrElse(i) { 0 }.takeIf { id -> groups.get(id) != null } ?: TabGroups.NO_GROUP
+                }
             }
             selectTab(tabs[saved.selected.coerceIn(0, tabs.lastIndex)])
         } else {
@@ -250,6 +269,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (index < 0) return
         destroyWebView(tab)
         tabs.removeAt(index)
+        split = split.onTabClosed(tab.id)
         val lastOfMode = tabs.none { it.mode == tab.mode }
         if (tab.mode == TabMode.Tor && lastOfMode) {
             // endTorSession removes the proxy last and selects the next tab itself.
@@ -343,11 +363,288 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun saveSession() {
         val normal = tabs.filter { it.isRecorded && it.url.isNotEmpty() }
         val index = normal.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-        val json = SessionCodec.encode(normal.map { it.url }, normal.map { it.title }, index)
+        val json = SessionCodec.encode(normal.map { it.url }, normal.map { it.title }, index, groups.toJsonList(), normal.map { it.groupId })
         com.dmmstudio.dmu.core.AtomicFile.write(container.sessionFile, if (settings.restoreSession) json else "{}")
         container.history.flush()
         container.bookmarks.flush()
     }
+
+    // ---------- tab groups & workspaces ----------
+
+    private var groups = TabGroups()
+    private var workspaces = WorkspaceStore()
+    var groupList by mutableStateOf<List<TabGroup>>(emptyList())
+        private set
+    var workspaceList by mutableStateOf<List<Workspace>>(emptyList())
+        private set
+    var activeWorkspaceId by mutableStateOf("")
+        private set
+
+    private fun refreshGroups() { groupList = groups.groups }
+
+    private fun refreshWorkspaces() {
+        workspaceList = workspaces.all
+        activeWorkspaceId = workspaces.activeId
+    }
+
+    private fun loadWorkspaces() {
+        workspaces = AtomicFileRead.text(container.workspacesFile)?.let(WorkspaceStore::fromJson) ?: WorkspaceStore()
+        refreshWorkspaces()
+    }
+
+    private fun persistWorkspaces() {
+        com.dmmstudio.dmu.core.AtomicFile.write(container.workspacesFile, workspaces.toJson())
+        refreshWorkspaces()
+    }
+
+    fun groupOf(tab: TabState): TabGroup? = groups.get(tab.groupId)
+
+    /** Creates a group and optionally puts [tab] into it. */
+    fun createGroup(name: String, color: Int, category: String, tab: TabState?) {
+        val group = groups.create(name, color, category) ?: return toast("Не вдалося створити групу (порожня назва або ліміт)")
+        refreshGroups()
+        tab?.groupId = group.id
+        saveSession()
+    }
+
+    fun updateGroup(id: Int, name: String, color: Int, category: String) {
+        if (!groups.update(id, name, color, category)) return toast("Некоректна назва групи")
+        refreshGroups()
+        saveSession()
+    }
+
+    fun deleteGroup(id: Int) {
+        if (!groups.remove(id)) return
+        tabs.filter { it.groupId == id }.forEach { it.groupId = TabGroups.NO_GROUP }
+        refreshGroups()
+        saveSession()
+    }
+
+    fun closeGroupTabs(id: Int) {
+        tabs.filter { it.groupId == id && it.mode == TabMode.Normal }.toList().forEach { closeTab(it) }
+        deleteGroup(id)
+    }
+
+    fun setTabGroup(tab: TabState, id: Int) {
+        tab.groupId = if (groups.get(id) != null) id else TabGroups.NO_GROUP
+        saveSession()
+    }
+
+    private fun currentWorkspaceSnapshot(id: String, name: String, color: Int): Workspace {
+        val live = tabs.filter { it.isRecorded && WorkspaceStore.isSavable(it.url) }.take(WorkspaceStore.MAX_TABS)
+        val usedIds = live.map { it.groupId }.filter { groups.get(it) != null }.distinct()
+        val saved = usedIds.mapNotNull { groups.get(it) }.map { SavedGroup(it.name, it.color, it.category) }
+        val index = live.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+        return Workspace(
+            id, name, color,
+            live.map { SavedTab(it.url, it.title, usedIds.indexOf(it.groupId)) }, saved, index, System.currentTimeMillis(),
+        )
+    }
+
+    /** Saves the current normal tabs as a new workspace. */
+    fun saveWorkspace(name: String, color: Int) {
+        val id = workspaces.newId()
+        val ws = workspaces.save(currentWorkspaceSnapshot(id, name, color)) ?: return toast("Досягнуто ліміт робочих просторів")
+        workspaces.setActive(ws.id)
+        persistWorkspaces()
+        toast("Простір «${ws.name}» збережено (${ws.tabs.size} вкладок)")
+    }
+
+    fun renameWorkspace(id: String, name: String) {
+        if (!workspaces.rename(id, name)) return toast("Некоректна назва")
+        persistWorkspaces()
+    }
+
+    fun deleteWorkspace(id: String) {
+        workspaces.remove(id)
+        persistWorkspaces()
+    }
+
+    /** Stores the current tabs into the active workspace, then replaces them with those of [id]. */
+    fun switchWorkspace(id: String) {
+        if (torActive) return toast("Спершу завершіть Tor-сесію")
+        val target = workspaces.get(id) ?: return
+        workspaces.get(workspaces.activeId)?.let { active ->
+            workspaces.save(currentWorkspaceSnapshot(active.id, active.name, active.color))
+        }
+        val old = tabs.filter { it.isRecorded }.toList()
+        groups = TabGroups()
+        val idMap = target.groups.map { g -> groups.create(g.name, g.color, g.category)?.id ?: TabGroups.NO_GROUP }
+        refreshGroups()
+        val created = target.tabs.map { t ->
+            TabState(nextTabId++, TabMode.Normal, t.url, t.title).also { it.groupId = idMap.getOrElse(t.group) { TabGroups.NO_GROUP } }
+        }
+        tabs += created
+        // New tabs exist first, so closing the old ones never triggers the "last tab" fallback.
+        old.forEach { closeTab(it) }
+        if (created.isEmpty()) newTab(TabMode.Normal) else selectTab(created[target.selected.coerceIn(0, created.lastIndex)])
+        workspaces.setActive(id)
+        persistWorkspaces()
+        saveSession()
+        overlay = Overlay.None
+    }
+
+    // ---------- offline mode ----------
+
+    private var offline = OfflineCatalog()
+    var offlineEntries by mutableStateOf<List<OfflineEntry>>(emptyList())
+        private set
+    var offlineHosts by mutableStateOf<List<String>>(emptyList())
+        private set
+    var offlinePending by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    private fun loadOffline() {
+        offline = AtomicFileRead.text(container.offlineFile)?.let(OfflineCatalog::fromJson) ?: OfflineCatalog()
+        refreshOffline()
+    }
+
+    private fun refreshOffline() {
+        offlineEntries = offline.all
+        offlineHosts = offline.autoHosts
+        offlinePending = offline.pending
+    }
+
+    private fun persistOffline() {
+        com.dmmstudio.dmu.core.AtomicFile.write(container.offlineFile, offline.toJson())
+        refreshOffline()
+    }
+
+    /** Only files that live directly in the offline folder may be opened through file://. */
+    private fun isOfflineFile(url: String): Boolean {
+        if (!url.startsWith("file://")) return false
+        return try {
+            val f = File(android.net.Uri.parse(url).path ?: return false).canonicalFile
+            f.parentFile == container.offlineDir.canonicalFile && f.extension == "mht" && f.isFile
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun saveOffline(tab: TabState, auto: Boolean = false) {
+        val wv = tab.webView ?: return
+        if (!tab.isRecorded) { if (!auto) toast("Офлайн-збереження недоступне для приватних вкладок"); return }
+        if (!auto && !policy.allowDownloads) return toast("Збереження заборонено політикою")
+        val url = tab.url
+        if (!OfflineCatalog.isSavable(url)) return
+        val dir = container.offlineDir.also { it.mkdirs() }
+        val now = System.currentTimeMillis()
+        val id = offline.newId(now)
+        val file = File(dir, "$id.mht")
+        val title = tab.title
+        wv.saveWebArchive(file.path, false) { path ->
+            if (path == null) {
+                file.delete()
+                if (!auto) toast("Не вдалося зберегти сторінку")
+            } else viewModelScope.launch {
+                val removed = offline.add(OfflineEntry(id, url, title, file.name, now, file.length(), auto))
+                withContext(Dispatchers.IO) { removed.forEach { File(dir, it.file).delete() } }
+                persistOffline()
+                if (!auto) toast("Збережено для офлайн-читання")
+            }
+        }
+    }
+
+    fun openOffline(tab: TabState, entry: OfflineEntry) {
+        val file = File(container.offlineDir, entry.file)
+        if (!file.isFile) return toast("Файл копії не знайдено")
+        val wv = tab.webView ?: createWebView(tab) ?: return
+        wv.settings.allowFileAccess = true
+        tab.readerActive = false
+        tab.url = entry.url
+        tab.title = entry.title
+        wv.loadUrl(android.net.Uri.fromFile(file).toString())
+        overlay = Overlay.None
+    }
+
+    fun openOfflineInCurrent(entry: OfflineEntry) {
+        val tab = selected ?: newTab(TabMode.Normal) ?: return
+        if (!tab.isRecorded) { newTab(TabMode.Normal)?.let { openOffline(it, entry) }; return }
+        openOffline(tab, entry)
+    }
+
+    fun deleteOffline(id: String) {
+        val removed = offline.remove(id) ?: return
+        File(container.offlineDir, removed.file).delete()
+        persistOffline()
+    }
+
+    fun clearOffline() {
+        val removed = offline.clear()
+        removed.forEach { File(container.offlineDir, it.file).delete() }
+        persistOffline()
+    }
+
+    fun toggleAutoHost(url: String) {
+        val host = SiteUtils.siteOf(url)
+        if (host.isEmpty()) return
+        if (offline.isAutoHost(url)) offline.removeAutoHost(host)
+        else if (!offline.addAutoHost(host)) return toast("Некоректний сайт або досягнуто ліміт")
+        persistOffline()
+    }
+
+    fun isAutoHost(url: String): Boolean = offline.isAutoHost(url)
+
+    fun dropPending(url: String) {
+        offline.removePending(url)
+        persistOffline()
+    }
+
+    // ---------- gestures ----------
+
+    var gestureConfig by mutableStateOf(GestureConfig.DEFAULT)
+        private set
+
+    fun setGestureConfig(config: GestureConfig) {
+        gestureConfig = config
+        com.dmmstudio.dmu.core.AtomicFile.write(container.gesturesFile, config.toJson())
+    }
+
+    fun performGesture(kind: GestureKind) {
+        val tab = selected ?: return
+        val sameMode = tabs.filter { it.mode == tab.mode }
+        val pos = sameMode.indexOf(tab)
+        when (gestureConfig.actionFor(kind)) {
+            GestureAction.None -> Unit
+            GestureAction.Back -> goBack(tab)
+            GestureAction.Forward -> goForward(tab)
+            GestureAction.NewTab -> newTab(tab.mode)
+            GestureAction.CloseTab -> closeTab(tab)
+            GestureAction.Reload -> reload(tab)
+            GestureAction.NextTab -> sameMode.getOrNull((pos + 1) % sameMode.size.coerceAtLeast(1))?.let(::selectTab)
+            GestureAction.PreviousTab -> sameMode.getOrNull((pos - 1 + sameMode.size) % sameMode.size.coerceAtLeast(1))?.let(::selectTab)
+            GestureAction.Home -> settings.homepage.takeIf { it.isNotEmpty() }?.let { navigate(tab, it) }
+            GestureAction.ShowTabs -> overlay = Overlay.Tabs
+        }
+    }
+
+    // ---------- split view ----------
+
+    var split by mutableStateOf(SplitLayout.OFF)
+        private set
+
+    /** True when the selected tab is one of the two panes. */
+    val splitVisible: Boolean get() = split.active && (selectedId == split.primaryId || selectedId == split.secondaryId)
+
+    fun openSplitNew(): TabState? {
+        val current = selected ?: return null
+        if (current.mode != TabMode.Normal && current.mode != TabMode.Private) { toast("Розділення недоступне для Tor"); return null }
+        val other = newTab(current.mode, select = false) ?: return null
+        split = split.open(current.id, other.id)
+        ensureWebView(other)
+        return other
+    }
+
+    fun toggleSplit() {
+        if (split.active) closeSplit() else openSplitNew()
+    }
+
+    /** Ends the split; both tabs stay open. */
+    fun closeSplit() { split = SplitLayout.OFF.copy(orientation = split.orientation, ratio = split.ratio) }
+
+    fun swapSplit() { split = split.swap() }
+    fun toggleSplitOrientation() { split = split.toggleOrientation() }
+    fun setSplitRatio(ratio: Float) { split = split.withRatio(ratio) }
 
     // ---------- navigation ----------
 
@@ -423,6 +720,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (userInitiated) openExternal(url)
             return Nav.Consumed
         }
+        if (isOfflineFile(url)) return Nav.Proceed
         val parsed = ParsedUrl.parse(url) ?: return Nav.Consumed
         if (parsed.scheme == "data" || !UrlUtils.isMainFrameSchemeAllowed(url)) return Nav.Consumed
         if (!parsed.isHttp) return Nav.Proceed
@@ -593,8 +891,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tab.canGoBack = view.canGoBack()
         tab.canGoForward = view.canGoForward()
         val current = view.url ?: url
+        if (isOfflineFile(current)) {
+            view.settings.allowFileAccess = false
+            return
+        }
         if (ParsedUrl.parse(current)?.isHttp != true) return
         recordPage(tab, current)
+        if (tab.isRecorded && OfflineCatalog.isSavable(current) && offline.shouldAutoSave(current, System.currentTimeMillis())) saveOffline(tab, auto = true)
         if (settings.forceZoom && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             view.evaluateJavascript(WebConfig.FORCE_ZOOM_SCRIPT, null)
         }
@@ -617,6 +920,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         val host = UrlUtils.normalizeHost(ParsedUrl.parse(url)?.host.orEmpty())
         val connectionFailure = code == android.webkit.WebViewClient.ERROR_CONNECT || code == android.webkit.WebViewClient.ERROR_TIMEOUT
+        val offlineFailure = connectionFailure || code == android.webkit.WebViewClient.ERROR_HOST_LOOKUP
+        if (offlineFailure && tab.isRecorded && tab.upgradedHost != host) {
+            val copy = offline.findByUrl(url)
+            if (copy != null && File(container.offlineDir, copy.file).isFile) {
+                toast("Немає мережі — відкрито збережену копію")
+                openOffline(tab, copy)
+                return
+            }
+            if (offline.enqueue(url)) persistOffline()
+        }
         val from = tab.upgradedFromUrl
         if (connectionFailure && tab.upgradedHost == host && from != null) {
             val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
@@ -845,6 +1158,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             else -> return false
         }
         return true
+    }
+
+    /** Opens the link in the neighbouring pane (creating the split with a new tab when needed). */
+    fun openLinkInOtherPane(menu: LinkMenu) {
+        val url = menu.url ?: return
+        val current = selected ?: return
+        val otherId = split.otherOf(current.id)
+        val other = tabs.firstOrNull { it.id == otherId } ?: openSplitNew() ?: return
+        navigate(other, url)
     }
 
     fun openLinkInNewTab(menu: LinkMenu, background: Boolean) {
