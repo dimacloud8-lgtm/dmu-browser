@@ -17,6 +17,11 @@ struct Settings {
     bool blockThirdPartyCookies{true};
     bool restoreSession{true};
     bool askDownloadLocation{false};
+    bool advancedDownloads{true};  // власний менеджер: частини, черга, ліміт, сортування (не діє в Tor-вікнах)
+    int downloadParts{4};          // 1..8 паралельних частин одного файлу
+    int downloadConcurrent{3};     // 1..5 файлів одночасно
+    int downloadLimitKbps{0};      // 0 = без обмеження, до 100000 КБ/с
+    bool downloadAutoSort{true};   // розкладати файли за типом у Завантаження/DMU/<категорія>
     bool clearDataOnExit{false};
     bool webglEnabled{true};
     QString translateTarget{QStringLiteral("uk")};  // language pages are translated into

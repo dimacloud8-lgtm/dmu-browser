@@ -87,6 +87,28 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
     blockThirdPartyCookies_ = check(QStringLiteral("Блокувати сторонні cookies"), current.blockThirdPartyCookies);
     restoreSession_ = check(QStringLiteral("Відновлювати вкладки при запуску"), current.restoreSession);
     askDownload_ = check(QStringLiteral("Питати, куди зберігати файли"), current.askDownloadLocation);
+    advancedDownloads_ = check(QStringLiteral("Розширений менеджер завантажень (частини, пауза, черга, ліміт; не діє в Tor-вікнах)"),
+                               current.advancedDownloads);
+    downloadAutoSort_ = check(QStringLiteral("Розкладати завантажені файли за типом (Завантаження/DMU/Зображення, Відео…)"),
+                              current.downloadAutoSort);
+    const auto spin = [this](int min, int max, int value, const QString &suffix) {
+        auto *box = new QSpinBox(this);
+        box->setRange(min, max);
+        box->setSuffix(suffix);
+        box->setValue(value);
+        return box;
+    };
+    downloadParts_ = spin(1, 8, current.downloadParts, QStringLiteral(" част."));
+    downloadConcurrent_ = spin(1, 5, current.downloadConcurrent, QStringLiteral(" файл."));
+    downloadLimit_ = spin(0, 100000, current.downloadLimitKbps, QStringLiteral(" КБ/с"));
+    downloadLimit_->setSpecialValueText(QStringLiteral("без обмеження"));
+    const auto syncDownloadControls = [this] {
+        const bool on = advancedDownloads_->isChecked() && advancedDownloads_->isEnabled();
+        for (QWidget *w : {static_cast<QWidget *>(downloadParts_), static_cast<QWidget *>(downloadConcurrent_),
+                           static_cast<QWidget *>(downloadLimit_), static_cast<QWidget *>(downloadAutoSort_)})
+            w->setEnabled(on);
+    };
+    connect(advancedDownloads_, &QCheckBox::toggled, this, syncDownloadControls);
     clearOnExit_ = check(QStringLiteral("Очищати cookies і кеш при виході"), current.clearDataOnExit);
     webgl_ = check(QStringLiteral("WebGL (вимкніть для менш унікального відбитка)"), current.webglEnabled);
     fingerprint_ = check(QStringLiteral("Захист від fingerprinting (шум у canvas/audio/WebGL, узагальнені параметри; діє для нових сторінок)"),
@@ -118,6 +140,11 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
         form->addRow(box);
         if (box == httpsOnly_) form->addRow(httpsExceptions_);
     }
+    form->addRow(advancedDownloads_);
+    form->addRow(QStringLiteral("Частин на один файл"), downloadParts_);
+    form->addRow(QStringLiteral("Файлів одночасно"), downloadConcurrent_);
+    form->addRow(QStringLiteral("Загальний ліміт швидкості"), downloadLimit_);
+    form->addRow(downloadAutoSort_);
     form->addRow(QStringLiteral("Скидати невикористані дозволи сайтів через"), autoRevoke_);
     layout->addLayout(form);
 
@@ -130,7 +157,11 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
     if (policy.searchEngine) { lock(searchEngine_); lock(customSearch_); }
     if (policy.httpsOnly) { lock(httpsOnly_); lock(httpsExceptions_); }
     if (policy.clearDataOnExit) lock(clearOnExit_);
-    if (!policy.allowDownloads) lock(askDownload_);
+    if (!policy.allowDownloads) {
+        lock(askDownload_);
+        lock(advancedDownloads_);
+    }
+    syncDownloadControls();
     if (!policy.allowHistory) lock(restoreSession_);
 
     auto *clearNow = new QPushButton(QStringLiteral("Очистити дані перегляду зараз…"), this);
@@ -180,6 +211,11 @@ Settings SettingsDialog::result() const
     s.blockThirdPartyCookies = blockThirdPartyCookies_->isChecked();
     s.restoreSession = restoreSession_->isChecked();
     s.askDownloadLocation = askDownload_->isChecked();
+    s.advancedDownloads = advancedDownloads_->isChecked();
+    s.downloadParts = downloadParts_->value();
+    s.downloadConcurrent = downloadConcurrent_->value();
+    s.downloadLimitKbps = downloadLimit_->value();
+    s.downloadAutoSort = downloadAutoSort_->isChecked();
     s.clearDataOnExit = clearOnExit_->isChecked();
     s.webglEnabled = webgl_->isChecked();
     s.fingerprintProtection = fingerprint_->isChecked();

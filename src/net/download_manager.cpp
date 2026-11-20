@@ -1,12 +1,14 @@
 #include "download_manager.h"
 
 #include "core/file_utils.h"
+#include "net/download_engine.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
 #include <QStandardPaths>
 #include <QWebEngineDownloadRequest>
 #include <algorithm>
@@ -17,6 +19,66 @@ namespace dmu {
 DownloadManager::DownloadManager(QWidget *dialogParent, QObject *parent)
     : QObject(parent), dialogParent_(dialogParent) {}
 
+void DownloadManager::setConfig(const Config &config)
+{
+    config_ = config;
+    if (engine_)
+        engine_->setConfig(config_.engine);
+}
+
+void DownloadManager::enableEngine(const QString &rootDir, const QString &statePath, bool persistTasks,
+                                   std::function<QByteArray(const QUrl &)> cookieProvider)
+{
+    if (engine_)
+        return;
+    persistTasks_ = persistTasks;
+    cookieProvider_ = std::move(cookieProvider);
+    engine_ = new DownloadEngine(new QNetworkAccessManager(this), rootDir, statePath, this);
+    engine_->setConfig(config_.engine);
+    connect(engine_, &DownloadEngine::changed, this, &DownloadManager::changed);
+    connect(engine_, &DownloadEngine::finished, this, [this](const QString &id, bool ok) {
+        const auto task = engine_->task(id);
+        if (!task)
+            return;
+        emit message((ok ? QStringLiteral("Завантажено: ") : QStringLiteral("Помилка завантаження: ")) + task->fileName
+                     + (ok || task->error.isEmpty() ? QString() : QStringLiteral(" (") + task->error + QLatin1Char(')')));
+    });
+    engine_->load();
+}
+
+// Звичайні файли за http(s) віддаємо власному рушію. Збереження сторінок, blob:/data: та режим
+// «Питати, куди зберігати» лишаються на WebEngine.
+bool DownloadManager::tryEngine(QWebEngineDownloadRequest *request)
+{
+    if (!engine_ || !config_.advanced || config_.askLocation || request->isSavePageDownload())
+        return false;
+    const QUrl url = request->url();
+    if (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
+        return false;
+
+    const QString name = sanitizeFileName(request->downloadFileName());
+    if (isDangerousFileName(name)) {
+        const auto answer = QMessageBox::warning(
+            dialogParent_, QStringLiteral("Небезпечний тип файлу"),
+            QStringLiteral("Файл «%1» може виконувати код на вашому комп'ютері.\n"
+                           "Завантажувати лише з довірених джерел. Продовжити?").arg(name),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) {
+            request->cancel();
+            return true;
+        }
+    }
+
+    DownloadEngine::RequestExtras extras;
+    if (cookieProvider_)
+        extras.cookie = cookieProvider_(url);
+    request->cancel();  // WebEngine більше не бере участі: файл завантажує рушій
+    if (engine_->add(url, name, persistTasks_, extras).isEmpty())
+        return true;
+    emit message(QStringLiteral("Завантаження: ") + name);
+    return true;
+}
+
 void DownloadManager::handleDownload(QWebEngineDownloadRequest *request)
 {
     if (!request) return;
@@ -26,6 +88,7 @@ void DownloadManager::handleDownload(QWebEngineDownloadRequest *request)
         emit message(QStringLiteral("Завантаження заборонені політикою."));
         return;
     }
+    if (tryEngine(request)) return;
 
     const QString downloads = QStandardPaths::writableLocation(
         QStandardPaths::DownloadLocation);
@@ -162,7 +225,7 @@ void DownloadManager::update(const QWebEngineDownloadRequest *request)
 
 int DownloadManager::activeCount() const
 {
-    int count = 0;
+    int count = engine_ ? engine_->activeCount() : 0;
     for (const DownloadRecord &record : records_) {
         if (record.state == DownloadRecord::State::Running) ++count;
     }

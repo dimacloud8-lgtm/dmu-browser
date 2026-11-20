@@ -29,6 +29,7 @@ set(DMU_CORE_SOURCES
     src/data/time_range.cpp
     src/data/url_record_store.cpp
     src/data/zoom_store.cpp
+    src/net/cookie_header.cpp
     src/net/download_engine.cpp
     src/net/filter_interceptor.cpp
     src/net/text_translator.cpp

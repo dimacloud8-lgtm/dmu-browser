@@ -1,15 +1,21 @@
 #pragma once
 
+#include "core/downloads.h"
+
+#include <QByteArray>
 #include <QList>
 #include <QObject>
-#include <functional>
 #include <QPointer>
 #include <QString>
+#include <QUrl>
+#include <functional>
 
 class QWebEngineDownloadRequest;
 class QWidget;
 
 namespace dmu {
+
+class DownloadEngine;
 
 struct DownloadRecord {
     QString fileName;
@@ -30,14 +36,22 @@ public:
     struct Config {
         bool allowed{true};
         bool askLocation{false};
+        bool advanced{true};  // звичайні файли обробляє власний рушій (частини, черга, ліміт)
+        dl::Config engine;
     };
 
     explicit DownloadManager(QWidget *dialogParent, QObject *parent = nullptr);
 
-    void setConfig(const Config &config) { config_ = config; }
+    void setConfig(const Config &config);
     void handleDownload(QWebEngineDownloadRequest *request);
     // Called first for every request; returning true means the request was handled elsewhere.
     void setInterceptor(std::function<bool(QWebEngineDownloadRequest *)> interceptor) { interceptor_ = std::move(interceptor); }
+
+    // Вмикає власний рушій. statePath порожній — без збереження списку (приватні вікна).
+    // cookieProvider повертає заголовок Cookie для URL (завантаження з авторизацією).
+    void enableEngine(const QString &rootDir, const QString &statePath, bool persistTasks,
+                      std::function<QByteArray(const QUrl &)> cookieProvider);
+    DownloadEngine *engine() const { return engine_; }
 
     const QList<DownloadRecord> &records() const { return records_; }
     int activeCount() const;
@@ -60,12 +74,16 @@ signals:
 
 private:
     std::function<bool(QWebEngineDownloadRequest *)> interceptor_;
+    bool tryEngine(QWebEngineDownloadRequest *request);
     int indexOf(const QWebEngineDownloadRequest *request) const;
     void update(const QWebEngineDownloadRequest *request);
 
     QWidget *dialogParent_;
     Config config_;
     QList<DownloadRecord> records_;
+    DownloadEngine *engine_{};
+    bool persistTasks_{true};
+    std::function<QByteArray(const QUrl &)> cookieProvider_;
 };
 
 } // namespace dmu

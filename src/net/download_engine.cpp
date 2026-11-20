@@ -329,7 +329,8 @@ void DownloadEngine::onProbeMeta(const QString &id, const std::shared_ptr<Stream
     const QString mime = r->header(QNetworkRequest::ContentTypeHeader).toString();
     const QString validator = dl::Headers::validator(QString::fromUtf8(r->rawHeader("ETag")), QString::fromUtf8(r->rawHeader("Last-Modified")));
     const auto applyMeta = [&](dl::Task x) {
-        if (!name.isEmpty())
+        // Сервер не може підмінити безпечне ім'я на виконуваний тип (підтвердження вже було за початковим іменем).
+        if (!name.isEmpty() && !(isDangerousFileName(name) && !isDangerousFileName(x.fileName)))
             x.fileName = name;
         if (!mime.isEmpty())
             x.mime = mime.section(';', 0, 0).trimmed();

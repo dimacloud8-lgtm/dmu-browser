@@ -64,6 +64,11 @@ Settings loadSettings(const QString &path)
     s.restoreSession = store.value("restoreSession", defaults.restoreSession).toBool();
     s.askDownloadLocation = store.value(
         "askDownloadLocation", defaults.askDownloadLocation).toBool();
+    s.advancedDownloads = store.value("advancedDownloads", defaults.advancedDownloads).toBool();
+    s.downloadParts = qBound(1, store.value("downloadParts", defaults.downloadParts).toInt(), 8);
+    s.downloadConcurrent = qBound(1, store.value("downloadConcurrent", defaults.downloadConcurrent).toInt(), 5);
+    s.downloadLimitKbps = qBound(0, store.value("downloadLimitKbps", defaults.downloadLimitKbps).toInt(), 100000);
+    s.downloadAutoSort = store.value("downloadAutoSort", defaults.downloadAutoSort).toBool();
     s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
     s.webglEnabled = store.value("webglEnabled", defaults.webglEnabled).toBool();
     s.fingerprintProtection = store.value("fingerprintProtection", defaults.fingerprintProtection).toBool();
@@ -125,6 +130,11 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("blockThirdPartyCookies", s.blockThirdPartyCookies);
     store.setValue("restoreSession", s.restoreSession);
     store.setValue("askDownloadLocation", s.askDownloadLocation);
+    store.setValue("advancedDownloads", s.advancedDownloads);
+    store.setValue("downloadParts", qBound(1, s.downloadParts, 8));
+    store.setValue("downloadConcurrent", qBound(1, s.downloadConcurrent, 5));
+    store.setValue("downloadLimitKbps", qBound(0, s.downloadLimitKbps, 100000));
+    store.setValue("downloadAutoSort", s.downloadAutoSort);
     store.setValue("clearDataOnExit", s.clearDataOnExit);
     store.setValue("translateTarget", s.translateTarget);
     store.setValue("translateOffer", s.translateOffer);

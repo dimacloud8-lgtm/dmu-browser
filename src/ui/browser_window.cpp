@@ -29,6 +29,7 @@
 #include "security/password_vault.h"
 #include "browser_tab.h"
 #include "downloads_dialog.h"
+#include "net/cookie_header.h"
 #include "library_dialog.h"
 #include "permission_prompter.h"
 #include "settings_dialog.h"
@@ -44,6 +45,7 @@
 #include <QIcon>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDateTime>
 #include <QFile>
 #include <QFileDialog>
 #include <QInputDialog>
@@ -172,6 +174,17 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
 
     setupProfile();
     cookies_ = new CookieList(profile_->cookieStore(), this);  // watches cookies from the start
+    // Власний рушій завантажень (частини, черга, ліміт). У Tor-вікнах його немає: власна мережа Qt
+    // обійшла б проксі WebEngine і розкрила б справжню IP-адресу, тому там лишається завантаження WebEngine.
+    if (!options_.tor) {
+        downloads_->enableEngine(
+            QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) + QStringLiteral("/DMU"),
+            persistentRoot.isEmpty() ? QString() : persistentRoot + QStringLiteral("/downloads.json"),
+            !persistentRoot.isEmpty(),
+            [this](const QUrl &url) {
+                return cookies_ ? cookieHeaderFor(url, cookies_->cookies(), QDateTime::currentMSecsSinceEpoch()) : QByteArray();
+            });
+    }
     setupToolbar();
     setupActions();
     setupStatusBar();
@@ -298,7 +311,11 @@ void BrowserWindow::applySettings()
                         settings_.httpsExceptions + sessionHttpHosts_);
     *blockThirdPartyCookies_ = settings_.blockThirdPartyCookies;
     applyProfileSettings(profile_->settings(), options_.tor, settings_.webglEnabled);
-    downloads_->setConfig({policy_.allowDownloads, settings_.askDownloadLocation});
+    downloads_->setConfig({policy_.allowDownloads,
+                           settings_.askDownloadLocation,
+                           settings_.advancedDownloads,
+                           {settings_.downloadParts, settings_.downloadConcurrent, settings_.downloadLimitKbps,
+                            settings_.downloadAutoSort}});
     updateCompleter();
     applyExtensions();
     applyShield();

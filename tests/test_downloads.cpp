@@ -1,5 +1,7 @@
 #include "core/downloads.h"
+#include "net/cookie_header.h"
 
+#include <QDateTime>
 #include <QtTest>
 
 using namespace dmu::dl;
@@ -166,6 +168,40 @@ private slots:
         QCOMPARE(s.clearFinished().size(), Store::MaxTasks - 1);  // один завершений витіснено новим записом
         QCOMPARE(s.size(), 1);
         QVERIFY(s.get("run"));
+    }
+
+
+    void cookieHeaderFollowsRfc6265()
+    {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const auto make = [&](const QString &name, const QString &value, const QString &domain, const QString &path,
+                              bool secure = false, qint64 expires = 0) {
+            QNetworkCookie c(name.toUtf8(), value.toUtf8());
+            c.setDomain(domain);
+            c.setPath(path);
+            c.setSecure(secure);
+            if (expires)
+                c.setExpirationDate(QDateTime::fromMSecsSinceEpoch(expires));
+            return c;
+        };
+        const QList<QNetworkCookie> jar{
+            make("host", "1", "www.example.com", "/"),           // host-only
+            make("dom", "2", ".example.com", "/"),               // доменний
+            make("deep", "3", ".example.com", "/files"),         // довший шлях
+            make("sec", "4", ".example.com", "/", true),         // лише https
+            make("old", "5", ".example.com", "/", false, now - 1000),
+            make("other", "6", ".evil.com", "/"),
+            make("lookalike", "7", "ample.com", "/"),            // не суфікс за межею крапки
+        };
+        const QByteArray https = dmu::cookieHeaderFor(QUrl("https://www.example.com/files/a.zip"), jar, now);
+        QCOMPARE(https, QByteArray("deep=3; host=1; dom=2; sec=4"));
+        QCOMPARE(dmu::cookieHeaderFor(QUrl("http://www.example.com/files/a.zip"), jar, now), QByteArray("deep=3; host=1; dom=2"));
+        // Піддомен бачить лише доменні cookie.
+        QCOMPARE(dmu::cookieHeaderFor(QUrl("https://cdn.example.com/x"), jar, now), QByteArray("dom=2; sec=4"));
+        // Шлях збігається за межею сегмента: /filesystem не під /files.
+        QCOMPARE(dmu::cookieHeaderFor(QUrl("https://www.example.com/filesystem"), jar, now), QByteArray("host=1; dom=2; sec=4"));
+        QVERIFY(dmu::cookieHeaderFor(QUrl("https://unrelated.org/"), jar, now).isEmpty());
+        QVERIFY(dmu::cookieHeaderFor(QUrl(), jar, now).isEmpty());
     }
 
     void formatting()

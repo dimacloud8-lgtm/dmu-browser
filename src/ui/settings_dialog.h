@@ -39,6 +39,11 @@ private:
     QCheckBox *blockThirdPartyCookies_{};
     QCheckBox *restoreSession_{};
     QCheckBox *askDownload_{};
+    QCheckBox *advancedDownloads_{};
+    QCheckBox *downloadAutoSort_{};
+    QSpinBox *downloadParts_{};
+    QSpinBox *downloadConcurrent_{};
+    QSpinBox *downloadLimit_{};
     QCheckBox *clearOnExit_{};
     QCheckBox *webgl_{};
     QCheckBox *fingerprint_{};

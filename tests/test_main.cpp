@@ -947,6 +947,43 @@ private slots:
         QVERIFY(!safe.contains("url(data:"));
     }
 
+    void downloadSettingsDefaultsRoundTripAndClamping()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        const Settings defaults;
+        QVERIFY(defaults.advancedDownloads);
+        QCOMPARE(defaults.downloadParts, 4);
+        QCOMPARE(defaults.downloadConcurrent, 3);
+        QCOMPARE(defaults.downloadLimitKbps, 0);
+        QVERIFY(defaults.downloadAutoSort);
+
+        Settings s;
+        s.advancedDownloads = false;
+        s.downloadParts = 6;
+        s.downloadConcurrent = 2;
+        s.downloadLimitKbps = 2048;
+        s.downloadAutoSort = false;
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QVERIFY(!loaded.advancedDownloads);
+        QCOMPARE(loaded.downloadParts, 6);
+        QCOMPARE(loaded.downloadConcurrent, 2);
+        QCOMPARE(loaded.downloadLimitKbps, 2048);
+        QVERIFY(!loaded.downloadAutoSort);
+
+        // Пошкоджений або ворожий файл налаштувань не виходить за межі діапазонів.
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("downloadParts", 9999);
+        raw.setValue("downloadConcurrent", -5);
+        raw.setValue("downloadLimitKbps", 999999999);
+        raw.sync();
+        const Settings bad = loadSettings(path);
+        QCOMPARE(bad.downloadParts, 8);
+        QCOMPARE(bad.downloadConcurrent, 1);
+        QCOMPARE(bad.downloadLimitKbps, 100000);
+    }
+
     void appearanceSettingsRoundTripAndValidation()
     {
         QTemporaryDir dir;
