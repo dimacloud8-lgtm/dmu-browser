@@ -90,6 +90,40 @@ bool isValidDeviceId(const QString &id)
     return pattern.match(id).hasMatch();
 }
 
+bool coveredByRanges(const QList<HistoryRange> &ranges, qint64 time)
+{
+    for (const HistoryRange &r : ranges) {
+        if (time >= r.from && time <= r.to) return true;
+    }
+    return false;
+}
+
+namespace {
+QJsonArray rangesToJson(const QList<HistoryRange> &ranges)
+{
+    QJsonArray array;
+    for (const HistoryRange &r : ranges) {
+        array.append(QJsonObject{{"from", static_cast<double>(r.from)}, {"to", static_cast<double>(r.to)}, {"at", static_cast<double>(r.at)}});
+    }
+    return array;
+}
+
+// Файл із хмари недовірений: недійсні періоди пропускаються, ліміт застосовується.
+QList<HistoryRange> rangesFromJson(const QJsonValue &value)
+{
+    QList<HistoryRange> ranges;
+    for (const QJsonValue &v : value.toArray()) {
+        if (!v.isObject()) continue;
+        const QJsonObject o = v.toObject();
+        const qint64 from = num(o.value("from")), to = num(o.value("to"));
+        if (from < 0 || to < from) continue;
+        ranges.append({from, to, num(o.value("at"))});
+        if (ranges.size() >= MaxHistoryRanges) break;
+    }
+    return ranges;
+}
+} // namespace
+
 QByteArray Snapshot::toJson() const
 {
     QJsonArray bookmarkArray;
@@ -113,6 +147,7 @@ QByteArray Snapshot::toJson() const
     if (settings) root.insert("settings", QJsonObject{{"time", static_cast<double>(settings->time)}, {"values", settings->values}});
     else root.insert("settings", QJsonValue::Null);
     if (historyClearedMs > 0) root.insert("historyCleared", static_cast<double>(historyClearedMs));
+    if (!historyRanges.isEmpty()) root.insert("historyRanges", rangesToJson(historyRanges));
     return compact(root);
 }
 
@@ -139,8 +174,10 @@ std::optional<Snapshot> Snapshot::fromJson(const QByteArray &json)
         if (snapshot.history.size() >= MaxHistory) break;
     }
     snapshot.historyClearedMs = std::max<qint64>(0, num(root.value("historyCleared")));
+    snapshot.historyRanges = rangesFromJson(root.value("historyRanges"));
     snapshot.history.erase(std::remove_if(snapshot.history.begin(), snapshot.history.end(),
-        [&](const HistoryItem &h) { return h.time <= snapshot.historyClearedMs; }), snapshot.history.end());
+        [&](const HistoryItem &h) { return h.time <= snapshot.historyClearedMs || coveredByRanges(snapshot.historyRanges, h.time); }),
+        snapshot.history.end());
     const QJsonObject devices = root.value("devices").toObject();
     for (auto it = devices.constBegin(); it != devices.constEnd(); ++it) {
         if (!isValidDeviceId(it.key()) || !it.value().isObject() || snapshot.devices.size() >= MaxDevices) continue;
@@ -192,10 +229,26 @@ Snapshot merge(const Snapshot &a, const Snapshot &b, qint64 nowMs)
     dead = dead.mid(0, MaxBookmarks);
 
     const qint64 cleared = std::max(a.historyClearedMs, b.historyClearedMs);
+    QList<HistoryRange> ranges;
+    for (const QList<HistoryRange> *list : {&a.historyRanges, &b.historyRanges}) {
+        for (const HistoryRange &r : *list) {
+            if (nowMs - r.at > RangeTtlMs) continue;
+            bool merged = false;
+            for (HistoryRange &known : ranges) {
+                if (known.from == r.from && known.to == r.to) { known.at = std::max(known.at, r.at); merged = true; }
+            }
+            if (!merged) ranges.append(r);
+        }
+    }
+    std::sort(ranges.begin(), ranges.end(), [](const HistoryRange &x, const HistoryRange &y) {
+        if (x.at != y.at) return x.at > y.at;
+        return x.from != y.from ? x.from < y.from : x.to < y.to;
+    });
+    ranges = ranges.mid(0, MaxHistoryRanges);
     QHash<QString, HistoryItem> history;
     for (const QList<HistoryItem> *list : {&a.history, &b.history}) {
         for (const HistoryItem &x : *list) {
-            if (x.time <= cleared) continue;
+            if (x.time <= cleared || coveredByRanges(ranges, x.time)) continue;
             const auto old = history.constFind(x.url);
             if (old == history.constEnd() || x.time > old->time) {
                 history.insert(x.url, (x.title.isEmpty() && old != history.constEnd()) ? HistoryItem{x.url, old->title, x.time} : x);
@@ -226,6 +279,7 @@ Snapshot merge(const Snapshot &a, const Snapshot &b, qint64 nowMs)
     result.bookmarks = alive + dead;
     result.history = historyList;
     result.historyClearedMs = cleared;
+    result.historyRanges = ranges;
     for (int i = 0; i < fresh.size() && i < MaxDevices; ++i) result.devices.insert(fresh[i].first, fresh[i].second);
     result.settings = newerSettings(a.settings, b.settings);
     return result;
@@ -361,7 +415,8 @@ QByteArray State::toJson() const
     for (const Bookmark &b : tombstones) dead.append(QJsonObject{{"url", b.url}, {"time", static_cast<double>(b.time)}});
     return compact(QJsonObject{{"deviceId", deviceId}, {"synced", synced}, {"tombstones", dead},
                                {"settingsHash", settingsHash}, {"settingsTime", static_cast<double>(settingsTime)},
-                               {"last", static_cast<double>(lastSyncMs)}, {"historyCleared", static_cast<double>(historyClearedMs)}});
+                               {"last", static_cast<double>(lastSyncMs)}, {"historyCleared", static_cast<double>(historyClearedMs)},
+                               {"historyRanges", rangesToJson(historyRanges)}});
 }
 
 State State::fromJson(const QByteArray &json)
@@ -381,6 +436,7 @@ State State::fromJson(const QByteArray &json)
     s.settingsTime = num(o.value("settingsTime"));
     s.lastSyncMs = num(o.value("last"));
     s.historyClearedMs = std::max<qint64>(0, num(o.value("historyCleared")));
+    s.historyRanges = rangesFromJson(o.value("historyRanges"));
     return s;
 }
 
@@ -411,6 +467,7 @@ Outcome syncOnce(const Local &local, const std::optional<Snapshot> &remote, cons
             if (!url.isEmpty()) mine.history.append({url, r.title.left(MaxTitle), r.time});
         }
         mine.historyClearedMs = state.historyClearedMs;
+        mine.historyRanges = state.historyRanges;
     }
     if (options.tabs) {
         Device device{deviceName.left(40), nowMs, {}};
@@ -461,6 +518,9 @@ Outcome syncOnce(const Local &local, const std::optional<Snapshot> &remote, cons
     }
     if (options.history) {
         out.applyHistory = true;
+        for (const HistoryRange &r : out.toWrite.historyRanges) {
+            if (!state.historyRanges.contains(r)) out.historyRangesToApply.append(r);
+        }
         if (out.toWrite.historyClearedMs > state.historyClearedMs) out.historyClearedBefore = out.toWrite.historyClearedMs;
         for (const HistoryItem &h : out.toWrite.history) {
             out.historyLive.append({h.url, h.title, h.time});
@@ -484,7 +544,10 @@ Outcome syncOnce(const Local &local, const std::optional<Snapshot> &remote, cons
     }
 
     out.state = state;
-    if (options.history) out.state.historyClearedMs = out.toWrite.historyClearedMs;
+    if (options.history) {
+        out.state.historyClearedMs = out.toWrite.historyClearedMs;
+        out.state.historyRanges = out.toWrite.historyRanges;
+    }
     if (options.bookmarks) {
         out.state.syncedBookmarks = liveSet;
         out.state.tombstones = dead;

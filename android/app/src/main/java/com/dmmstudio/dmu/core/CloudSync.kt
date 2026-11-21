@@ -25,6 +25,9 @@ import javax.crypto.spec.SecretKeySpec
 
 class SyncBookmark(val url: String, val title: String, val timeMillis: Long, val deleted: Boolean = false)
 class SyncHistoryItem(val url: String, val title: String, val timeMillis: Long)
+/** Видалення історії за період: записи з часом у [fromMillis, toMillis] видаляються на всіх пристроях; atMillis — коли видалено. */
+data class SyncHistoryRange(val fromMillis: Long, val toMillis: Long, val atMillis: Long)
+
 class SyncTab(val url: String, val title: String)
 class SyncDevice(val name: String, val timeMillis: Long, val tabs: List<SyncTab>)
 class SyncSettingsBlock(val timeMillis: Long, val values: Map<String, Any?>)
@@ -36,6 +39,7 @@ class SyncSnapshot(
     val settings: SyncSettingsBlock? = null,
     /** Історію очищено до цього моменту (мс): записи не пізніші за мітку на всіх пристроях видаляються. 0 — не очищали. */
     val historyClearedMillis: Long = 0L,
+    val historyRanges: List<SyncHistoryRange> = emptyList(),
 ) {
     fun toJson(): String = Json.stringify(
         linkedMapOf(
@@ -49,6 +53,7 @@ class SyncSnapshot(
             },
             "settings" to settings?.let { linkedMapOf("time" to it.timeMillis, "values" to it.values) },
             "historyCleared" to historyClearedMillis.takeIf { it > 0 },
+            "historyRanges" to historyRanges.takeIf { it.isNotEmpty() }?.map { linkedMapOf("from" to it.fromMillis, "to" to it.toMillis, "at" to it.atMillis) },
         )
     )
 
@@ -63,6 +68,17 @@ class SyncSnapshot(
         const val TOMBSTONE_TTL_MS = 90L * 24 * 3600 * 1000
         const val DEVICE_TTL_MS = 60L * 24 * 3600 * 1000
         private val deviceId = Regex("^[0-9a-f]{8,32}$")
+
+        const val MAX_HISTORY_RANGES = 50
+        const val RANGE_TTL_MS = 90L * 24 * 3600 * 1000
+
+        /** Толерантний розбір списку періодів видалення (недійсні пропускаються, ліміт застосовується). */
+        fun parseRanges(value: Any?): List<SyncHistoryRange> = value.asList().orEmpty().mapNotNull { v ->
+            val o = v.asObject() ?: return@mapNotNull null
+            val from = o["from"].asLong()
+            val to = o["to"].asLong()
+            if (from < 0 || to < from) null else SyncHistoryRange(from, to, o["at"].asLong())
+        }.take(MAX_HISTORY_RANGES)
 
         fun isValidDeviceId(id: String): Boolean = deviceId.matches(id)
 
@@ -100,10 +116,13 @@ class SyncSnapshot(
                 SyncSettingsBlock(o["time"].asLong(), values)
             }
             val cleared = root["historyCleared"].asLong().coerceAtLeast(0L)
-            return SyncSnapshot(bookmarks, history.filter { it.timeMillis > cleared }, devices, settings, cleared)
+            val ranges = parseRanges(root["historyRanges"])
+            return SyncSnapshot(bookmarks, history.filter { it.timeMillis > cleared && !ranges.covers(it.timeMillis) }, devices, settings, cleared, ranges)
         }
     }
 }
+
+fun List<SyncHistoryRange>.covers(timeMillis: Long): Boolean = any { timeMillis in it.fromMillis..it.toMillis }
 
 /** Злиття двох знімків: комутативне й ідемпотентне (останній запис перемагає; видалення — «надгробки»). */
 object SyncMerge {
@@ -124,8 +143,13 @@ object SyncMerge {
             .take(SyncSnapshot.MAX_BOOKMARKS)
 
         val cleared = maxOf(a.historyClearedMillis, b.historyClearedMillis)
+        val ranges = (a.historyRanges + b.historyRanges)
+            .groupBy { it.fromMillis to it.toMillis }.map { (_, same) -> same.maxByOrNull { it.atMillis }!! }
+            .filter { nowMillis - it.atMillis <= SyncSnapshot.RANGE_TTL_MS }
+            .sortedWith(compareByDescending<SyncHistoryRange> { it.atMillis }.thenBy { it.fromMillis }.thenBy { it.toMillis })
+            .take(SyncSnapshot.MAX_HISTORY_RANGES)
         val history = LinkedHashMap<String, SyncHistoryItem>()
-        for (x in (a.history + b.history).filter { it.timeMillis > cleared }) {
+        for (x in (a.history + b.history).filter { it.timeMillis > cleared && !ranges.covers(it.timeMillis) }) {
             val old = history[x.url]
             if (old == null || x.timeMillis > old.timeMillis) {
                 history[x.url] = if (x.title.isBlank() && old != null) SyncHistoryItem(x.url, old.title, x.timeMillis) else x
@@ -145,7 +169,7 @@ object SyncMerge {
             .take(SyncSnapshot.MAX_DEVICES)
             .associate { it.key to it.value }
 
-        return SyncSnapshot(alive + tombstones, historyList, freshDevices, newerSettings(a.settings, b.settings), cleared)
+        return SyncSnapshot(alive + tombstones, historyList, freshDevices, newerSettings(a.settings, b.settings), cleared, ranges)
     }
 
     private fun deviceKey(d: SyncDevice): String = d.name + "|" + d.tabs.joinToString(",") { it.url }
@@ -240,12 +264,13 @@ class SyncState(
     val settingsTime: Long = 0L,
     val lastSyncMillis: Long = 0L,
     val historyClearedMillis: Long = 0L,
+    val historyRanges: List<SyncHistoryRange> = emptyList(),
 ) {
     fun copy(
         syncedBookmarks: Set<String> = this.syncedBookmarks, tombstones: List<SyncBookmark> = this.tombstones,
         settingsHash: String = this.settingsHash, settingsTime: Long = this.settingsTime, lastSyncMillis: Long = this.lastSyncMillis,
-        historyClearedMillis: Long = this.historyClearedMillis,
-    ) = SyncState(deviceId, syncedBookmarks, tombstones, settingsHash, settingsTime, lastSyncMillis, historyClearedMillis)
+        historyClearedMillis: Long = this.historyClearedMillis, historyRanges: List<SyncHistoryRange> = this.historyRanges,
+    ) = SyncState(deviceId, syncedBookmarks, tombstones, settingsHash, settingsTime, lastSyncMillis, historyClearedMillis, historyRanges)
 
     fun toJson(): String = Json.stringify(
         linkedMapOf(
@@ -253,6 +278,7 @@ class SyncState(
             "tombstones" to tombstones.map { linkedMapOf("url" to it.url, "time" to it.timeMillis) },
             "settingsHash" to settingsHash, "settingsTime" to settingsTime, "last" to lastSyncMillis,
             "historyCleared" to historyClearedMillis,
+            "historyRanges" to historyRanges.map { linkedMapOf("from" to it.fromMillis, "to" to it.toMillis, "at" to it.atMillis) },
         )
     )
 
@@ -273,6 +299,7 @@ class SyncState(
                 },
                 o["settingsHash"].asString(), o["settingsTime"].asLong(), o["last"].asLong(),
                 o["historyCleared"].asLong().coerceAtLeast(0L),
+                SyncSnapshot.parseRanges(o["historyRanges"]),
             )
         }
     }
@@ -291,6 +318,8 @@ class SyncOutcome(
     val historyLive: List<UrlRecord>?,
     /** > 0: локальні записи історії не пізніші за цей момент слід видалити (очищено на іншому пристрої). */
     val historyClearedBefore: Long,
+    /** Нові (з іншого пристрою) періоди видалення: локальні записи з часом у них слід видалити. */
+    val historyRangesToApply: List<SyncHistoryRange>,
     val settings: Settings?,
     val state: SyncState,
     val stats: SyncStats,
@@ -325,7 +354,7 @@ object CloudSyncEngine {
         }
         val localSettings = if (options.settings) SyncSettingsBlock(localTime, localValues) else null
 
-        val merged = SyncMerge.merge(SyncSnapshot(localBookmarks, localHistory, devices, localSettings, if (options.history) state.historyClearedMillis else 0L), remoteSnap, nowMillis)
+        val merged = SyncMerge.merge(SyncSnapshot(localBookmarks, localHistory, devices, localSettings, if (options.history) state.historyClearedMillis else 0L, if (options.history) state.historyRanges else emptyList()), remoteSnap, nowMillis)
 
         val mergedLive = merged.bookmarks.filter { !it.deleted }
         val mergedDead = merged.bookmarks.filter { it.deleted }
@@ -354,6 +383,7 @@ object CloudSyncEngine {
             settingsHash = if (options.settings) newHash else state.settingsHash,
             settingsTime = if (options.settings) newTime else state.settingsTime,
             historyClearedMillis = if (options.history) merged.historyClearedMillis else state.historyClearedMillis,
+            historyRanges = if (options.history) merged.historyRanges else state.historyRanges,
             lastSyncMillis = nowMillis,
         )
         return SyncOutcome(
@@ -362,6 +392,7 @@ object CloudSyncEngine {
             bookmarksRemoved = removed,
             historyLive = if (options.history) merged.history.map { UrlRecord(it.url, it.title, it.timeMillis) } else null,
             historyClearedBefore = if (options.history && merged.historyClearedMillis > state.historyClearedMillis) merged.historyClearedMillis else 0L,
+            historyRangesToApply = if (options.history) merged.historyRanges.filter { it !in state.historyRanges } else emptyList(),
             settings = appliedSettings,
             state = newState,
             stats = SyncStats(added, removed.size, historyAdded, appliedSettings != null),

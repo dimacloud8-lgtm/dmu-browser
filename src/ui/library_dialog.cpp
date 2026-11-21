@@ -260,7 +260,14 @@ void HistoryPanel::deleteByPeriod()
         if (answer != QMessageBox::Yes) return;
     }
     store_->removeBetween(range);
-    if (range.isUnbounded()) emit everythingCleared();
+    if (range.isUnbounded()) {
+        emit everythingCleared();
+    } else {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 from = range.from.isNull() ? 0 : range.from.toMSecsSinceEpoch();
+        const qint64 to = range.to.isNull() ? now : range.to.toMSecsSinceEpoch() - 1;  // `to` не включно
+        emit periodCleared(from, to);
+    }
 }
 
 LibraryDialog::LibraryDialog(UrlRecordStore *bookmarks, UrlRecordStore *history,
@@ -282,6 +289,7 @@ LibraryDialog::LibraryDialog(UrlRecordStore *bookmarks, UrlRecordStore *history,
     connect(bookmarkPanel, &RecordPanel::openRequested, this, &LibraryDialog::openRequested);
     connect(historyPanel, &HistoryPanel::openRequested, this, &LibraryDialog::openRequested);
     connect(historyPanel, &HistoryPanel::everythingCleared, this, &LibraryDialog::historyCleared);
+    connect(historyPanel, &HistoryPanel::periodCleared, this, &LibraryDialog::historyPeriodCleared);
 }
 
 } // namespace dmu

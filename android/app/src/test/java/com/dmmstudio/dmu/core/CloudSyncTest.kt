@@ -264,6 +264,40 @@ class CloudSyncTest {
     }
 
     @Test
+    fun deletedHistoryPeriodPropagatesOnlyInsideTheRange() {
+        val opts = SyncOptions(bookmarks = false, tabs = false, settings = false)
+        val a = SyncState.create()
+        val b = SyncState.create()
+        val inside = rec("https://in.com/", 1_000)
+        val outside = rec("https://out.com/", 5_000)
+        val a1 = CloudSyncEngine.sync(local(history = listOf(inside, outside)), null, a, opts, now, "A")
+        val b1 = CloudSyncEngine.sync(local(history = listOf(inside, outside)), a1.toWrite, b, opts, now + 1, "B")
+        assertTrue(b1.historyRangesToApply.isEmpty())
+        // B видаляє період 500..2000
+        val marked = b1.state.copy(historyRanges = listOf(SyncHistoryRange(500, 2_000, now + 5)))
+        val b2 = CloudSyncEngine.sync(local(history = listOf(outside)), b1.toWrite, marked, opts, now + 6, "B")
+        assertEquals(listOf("https://out.com/"), b2.toWrite.history.map { it.url })
+        // A отримує період і має видалити лише записи всередині нього
+        val a2 = CloudSyncEngine.sync(local(history = listOf(inside, outside)), b2.toWrite, a1.state, opts, now + 7, "A")
+        assertEquals(listOf(SyncHistoryRange(500, 2_000, now + 5)), a2.historyRangesToApply)
+        assertEquals(listOf("https://out.com/"), a2.historyLive!!.map { it.url })
+        // повторно не застосовується
+        val a3 = CloudSyncEngine.sync(local(history = listOf(outside)), a2.toWrite, a2.state, opts, now + 8, "A")
+        assertTrue(a3.historyRangesToApply.isEmpty())
+        // запис, відвіданий після видалення (час поза періодом), лишається
+        val again = rec("https://in.com/", now + 20)
+        val a4 = CloudSyncEngine.sync(local(history = listOf(again)), a3.toWrite, a3.state, opts, now + 21, "A")
+        assertEquals(setOf("https://in.com/", "https://out.com/"), a4.toWrite.history.map { it.url }.toSet())
+        // давні періоди відкидаються за TTL; JSON переживає запис/читання; сміття відкидається
+        val old = SyncSnapshot(historyRanges = listOf(SyncHistoryRange(1, 2, 0)))
+        assertTrue(SyncMerge.merge(old, SyncSnapshot(), now).historyRanges.isEmpty())
+        val json = SyncSnapshot(historyRanges = listOf(SyncHistoryRange(5, 9, now))).toJson()
+        assertEquals(listOf(SyncHistoryRange(5, 9, now)), SyncSnapshot.fromJson(json)!!.historyRanges)
+        assertTrue(SyncSnapshot.parseRanges(listOf(mapOf("from" to 9L, "to" to 1L, "at" to 1L), "x")).isEmpty())
+        assertEquals(listOf(SyncHistoryRange(5, 9, 3)), SyncState.fromJson(SyncState.create().copy(historyRanges = listOf(SyncHistoryRange(5, 9, 3))).toJson()).historyRanges)
+    }
+
+    @Test
     fun localEditAfterSyncIsNotLostWhenRemoteUnchanged() {
         val s = SyncState.create()
         val opts = SyncOptions(history = false, tabs = false, settings = false)

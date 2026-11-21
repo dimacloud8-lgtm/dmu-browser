@@ -1200,6 +1200,9 @@ void BrowserWindow::showLibrary(int tabIndex)
     connect(&dialog, &LibraryDialog::historyCleared, this, [this] {
         if (syncService_) syncService_->markHistoryCleared(QDateTime::currentMSecsSinceEpoch());
     });
+    connect(&dialog, &LibraryDialog::historyPeriodCleared, this, [this](qint64 from, qint64 to) {
+        if (syncService_) syncService_->markHistoryRangeCleared(from, to, QDateTime::currentMSecsSinceEpoch());
+    });
     connect(&dialog, &LibraryDialog::openRequested, this, [this, &dialog](const QUrl &url) {
         openTab(url);
         dialog.accept();

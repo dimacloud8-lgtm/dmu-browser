@@ -84,6 +84,15 @@ State SyncService::loadState()
 
 void SyncService::commitState(const State &state) { writeAtomic(statePath_, state.toJson()); }
 
+void SyncService::markHistoryRangeCleared(qint64 fromMs, qint64 toMs, qint64 nowMs)
+{
+    if (!config().enabled || fromMs < 0 || toMs < fromMs) return;
+    State state = loadState();
+    state.historyRanges.append({fromMs, toMs, nowMs});
+    while (state.historyRanges.size() > MaxHistoryRanges) state.historyRanges.removeFirst();
+    commitState(state);
+}
+
 void SyncService::markHistoryCleared(qint64 nowMs)
 {
     if (!config().enabled) return;

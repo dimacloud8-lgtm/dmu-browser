@@ -253,6 +253,44 @@ private slots:
         QCOMPARE(o.historyClearedBefore, qint64(0));
     }
 
+    void deletedHistoryPeriodPropagatesOnlyInsideTheRange()
+    {
+        const Options opts{false, true, false, false};
+        const State a = State::create(), b = State::create();
+        const auto inside = rec("https://in.com/", 1000), outside = rec("https://out.com/", 5000);
+        const Outcome a1 = syncOnce(local({}, {inside, outside}), std::nullopt, a, opts, Now, "A");
+        const Outcome b1 = syncOnce(local({}, {inside, outside}), a1.toWrite, b, opts, Now + 1, "B");
+        QVERIFY(b1.historyRangesToApply.isEmpty());
+        State marked = b1.state;
+        marked.historyRanges.append({500, 2000, Now + 5});
+        const Outcome b2 = syncOnce(local({}, {outside}), b1.toWrite, marked, opts, Now + 6, "B");
+        QCOMPARE(b2.toWrite.history.size(), 1);
+        QCOMPARE(b2.toWrite.history.first().url, QStringLiteral("https://out.com/"));
+        const Outcome a2 = syncOnce(local({}, {inside, outside}), b2.toWrite, a1.state, opts, Now + 7, "A");
+        QCOMPARE(a2.historyRangesToApply.size(), 1);
+        QCOMPARE(a2.historyLive.size(), 1);
+        QCOMPARE(a2.historyLive.first().url, QStringLiteral("https://out.com/"));
+        const Outcome a3 = syncOnce(local({}, {outside}), a2.toWrite, a2.state, opts, Now + 8, "A");
+        QVERIFY(a3.historyRangesToApply.isEmpty());  // вдруге не застосовується
+        const auto again = rec("https://in.com/", Now + 20);  // відвідано після видалення
+        const Outcome a4 = syncOnce(local({}, {again}), a3.toWrite, a3.state, opts, Now + 21, "A");
+        QCOMPARE(a4.toWrite.history.size(), 2);
+
+        Snapshot old;
+        old.historyRanges.append({1, 2, 0});
+        QVERIFY(merge(old, Snapshot(), Now).historyRanges.isEmpty());  // TTL
+        Snapshot withRange;
+        withRange.historyRanges.append({5, 9, Now});
+        const auto back = Snapshot::fromJson(withRange.toJson());
+        QVERIFY(back);
+        QCOMPARE(back->historyRanges.size(), 1);
+        QVERIFY(back->historyRanges.first() == (HistoryRange{5, 9, Now}));
+        QVERIFY(Snapshot::fromJson(QByteArrayLiteral("{\"format\":\"dmu-sync-data\",\"v\":1,\"historyRanges\":[{\"from\":9,\"to\":1,\"at\":1},5]}"))->historyRanges.isEmpty());
+        State st = State::create();
+        st.historyRanges.append({5, 9, 3});
+        QCOMPARE(State::fromJson(st.toJson()).historyRanges.size(), 1);
+    }
+
     void disabledCategoriesNeitherSendNorReceive()
     {
         Snapshot remote;

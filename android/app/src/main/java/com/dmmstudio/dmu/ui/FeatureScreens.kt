@@ -141,7 +141,7 @@ fun ThemedBackground(vm: BrowserViewModel, s: Settings, modifier: Modifier = Mod
                 val path = remember(vm.backgroundVersion, s.backgroundImage) { vm.backgroundImagePath() }
                 if (path != null) CustomBackgroundImage(path, s, Modifier.matchParentSize())
             } else {
-                backgroundRes(s.startBackground)?.let { Image(painterResource(it), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
+                backgroundRes(s.startBackground)?.let { BuiltInBackgroundImage(it, s, Modifier.matchParentSize()) }
             }
             val light = s.startBackground in Backgrounds.lightIds
             val overlay = if (light) Color.White else Color.Black
@@ -178,6 +178,19 @@ private fun loadBackgroundDrawable(path: String): Drawable? = try {
 @Composable
 fun CustomBackgroundImage(path: String, s: Settings, modifier: Modifier = Modifier) {
     val drawable = remember(path) { loadBackgroundDrawable(path) } ?: return
+    FittedDrawable(drawable, s, modifier)
+}
+
+/** Вбудований фон із ресурсів: ті самі підгонка, масштаб, зсув і розмиття, що й для власного зображення. */
+@Composable
+fun BuiltInBackgroundImage(@androidx.annotation.DrawableRes res: Int, s: Settings, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val drawable = remember(res) { androidx.core.content.ContextCompat.getDrawable(context, res)?.constantState?.newDrawable()?.mutate() } ?: return
+    FittedDrawable(drawable, s, modifier)
+}
+
+@Composable
+private fun FittedDrawable(drawable: Drawable, s: Settings, modifier: Modifier) {
     DisposableEffect(drawable) {
         (drawable as? AnimatedImageDrawable)?.apply { repeatCount = AnimatedImageDrawable.REPEAT_INFINITE; start() }
         onDispose { (drawable as? AnimatedImageDrawable)?.stop() }
@@ -220,18 +233,23 @@ private fun LibraryThumb(file: java.io.File) {
 @Composable
 private fun BackgroundEditor(vm: BrowserViewModel, s: Settings) {
     val modeNames = mapOf("cover" to "Заповнити", "contain" to "Вмістити", "stretch" to "Розтягнути", "center" to "По центру")
-    val path = vm.backgroundImagePath()
+    val custom = s.startBackground == "custom"
+    val path = if (custom) vm.backgroundImagePath() else null
+    val builtIn = if (custom) null else backgroundRes(s.startBackground)
+    val context = androidx.compose.ui.platform.LocalContext.current
     SectionTitle("Підгонка фону")
-    if (path != null) {
+    if (path != null || builtIn != null) {
         var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
         Box(
             Modifier.padding(horizontal = 16.dp).width(160.dp).height(284.dp).clip(RoundedCornerShape(14.dp))
                 .border(1.dp, Color.Gray, RoundedCornerShape(14.dp))
                 .onSizeChanged { size = it }
-                .pointerInput(path, s.backgroundFit, s.backgroundZoom) {
+                .pointerInput(path, builtIn, s.backgroundFit, s.backgroundZoom) {
                     detectDragGestures { change, drag ->
                         change.consume()
-                        val bmp = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(path, it) }
+                        val bmp = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also {
+                            if (path != null) BitmapFactory.decodeFile(path, it) else BitmapFactory.decodeResource(context.resources, builtIn!!, it)
+                        }
                         val p = BackgroundFit.layout(bmp.outWidth, bmp.outHeight, size.width, size.height, s.backgroundFit, s.backgroundZoom, 50, 50)
                         val extraX = p.width - size.width
                         val extraY = p.height - size.height
@@ -245,7 +263,8 @@ private fun BackgroundEditor(vm: BrowserViewModel, s: Settings) {
                     }
                 },
         ) {
-            CustomBackgroundImage(path, s, Modifier.matchParentSize())
+            if (path != null) CustomBackgroundImage(path, s, Modifier.matchParentSize())
+            else BuiltInBackgroundImage(builtIn!!, s, Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = s.backgroundDim / 100f)))
         }
         Text("Перетягніть зображення, щоб зсунути його.", Modifier.padding(start = 16.dp, top = 4.dp), fontSize = 12.sp)
@@ -284,8 +303,8 @@ private fun BackgroundEditor(vm: BrowserViewModel, s: Settings) {
         TextButton(onClick = {
             vm.updateSettings { it.copy(backgroundFit = "cover", backgroundZoom = 100, backgroundPosX = 50, backgroundPosY = 50, backgroundBlur = 0) }
         }) { Text("Скинути") }
-        TextButton(onClick = { vm.rotateBackground(s.backgroundImage, 90) }, enabled = s.backgroundImage.isNotEmpty()) { Text("Повернути ⟳") }
-        TextButton(onClick = { vm.deleteBackground(s.backgroundImage) }, enabled = s.backgroundImage.isNotEmpty()) { Text("Видалити") }
+        TextButton(onClick = { vm.rotateBackground(s.backgroundImage, 90) }, enabled = custom && s.backgroundImage.isNotEmpty()) { Text("Повернути ⟳") }
+        TextButton(onClick = { vm.deleteBackground(s.backgroundImage) }, enabled = custom && s.backgroundImage.isNotEmpty()) { Text("Видалити") }
     }
 }
 
@@ -374,7 +393,7 @@ fun AppearanceScreen(vm: BrowserViewModel, s: Settings) {
                 value = s.backgroundDim.toFloat(), onValueChange = { v -> vm.updateSettings { it.copy(backgroundDim = (v / 5).roundToInt() * 5) } },
                 valueRange = 0f..80f, modifier = Modifier.padding(horizontal = 16.dp),
             )
-            if (s.startBackground == "custom") BackgroundEditor(vm, s)
+            if (s.startBackground == "custom" || (s.startBackground !in Backgrounds.animatedIds && backgroundRes(s.startBackground) != null)) BackgroundEditor(vm, s)
 
             SectionTitle("Масштаб")
             Text("Масштаб тексту за замовчуванням: ${s.textZoom}%", Modifier.padding(start = 16.dp), fontSize = 14.sp)

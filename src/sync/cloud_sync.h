@@ -58,6 +58,17 @@ struct SettingsBlock {
     QJsonObject values;
 };
 
+// Видалення історії за період: записи з часом у [from, to] (мс) видаляються на всіх пристроях; at — коли видалено.
+struct HistoryRange {
+    qint64 from{0};
+    qint64 to{0};
+    qint64 at{0};
+    bool operator==(const HistoryRange &o) const { return from == o.from && to == o.to && at == o.at; }
+};
+constexpr int MaxHistoryRanges = 50;
+constexpr qint64 RangeTtlMs = 90LL * 24 * 3600 * 1000;
+bool coveredByRanges(const QList<HistoryRange> &ranges, qint64 time);
+
 struct Snapshot {
     QList<Bookmark> bookmarks;
     QList<HistoryItem> history;
@@ -65,6 +76,7 @@ struct Snapshot {
     std::optional<SettingsBlock> settings;
     // Історію очищено до цього моменту (мс): записи не пізніші за мітку видаляються на всіх пристроях. 0 — не очищали.
     qint64 historyClearedMs{0};
+    QList<HistoryRange> historyRanges;
 
     QByteArray toJson() const;
     // nullopt — не той формат/версія. Недійсні записи пропускаються, ліміти застосовуються (файл із хмари недовірений).
@@ -113,6 +125,7 @@ struct State {
     qint64 settingsTime{0};
     qint64 lastSyncMs{0};
     qint64 historyClearedMs{0};
+    QList<HistoryRange> historyRanges;
 
     QByteArray toJson() const;
     static State fromJson(const QByteArray &json); // порожній/пошкоджений => новий стан із випадковим deviceId
@@ -146,6 +159,7 @@ struct Outcome {
     QSet<QString> bookmarksRemoved;
     bool applyHistory{false};
     QList<Record> historyLive;
+    QList<HistoryRange> historyRangesToApply; // нові періоди видалення з іншого пристрою
     qint64 historyClearedBefore{0}; // > 0: локальні записи історії не пізніші за цей момент слід видалити
     std::optional<Settings> settings;
     State state;

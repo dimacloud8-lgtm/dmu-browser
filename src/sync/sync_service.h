@@ -32,6 +32,8 @@ public:
     void commitState(const State &state);
     // Користувач очистив історію: мітка потрапить у хмару при наступній синхронізації (лише коли синхронізацію ввімкнено).
     void markHistoryCleared(qint64 nowMs);
+    // Видалення історії за період [fromMs, toMs]; поширюється при наступній синхронізації.
+    void markHistoryRangeCleared(qint64 fromMs, qint64 toMs, qint64 nowMs);
     // Забуває фразу й стан; файл у папці не змінює.
     void reset();
 

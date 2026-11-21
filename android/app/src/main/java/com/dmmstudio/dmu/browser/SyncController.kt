@@ -97,6 +97,9 @@ class SyncController(private val container: AppContainer, private val vm: Browse
     }
 
     /** Повне очищення історії на цьому пристрої: мітка потрапить в хмару при наступній синхронізації. */
+    /** Видалення історії за період на цьому пристрої. */
+    fun historyRangeCleared(fromMillis: Long, toMillis: Long) = repo.markHistoryRangeCleared(fromMillis, toMillis, System.currentTimeMillis())
+
     fun historyCleared() = repo.markHistoryCleared(System.currentTimeMillis())
 
     fun syncNow(manual: Boolean = true) {
@@ -143,6 +146,7 @@ class SyncController(private val container: AppContainer, private val vm: Browse
         val outcome = result.outcome
         outcome.bookmarksLive?.let { live -> container.bookmarks.mutate { it.applySync(live, outcome.bookmarksRemoved) } }
         if (outcome.historyClearedBefore > 0) container.history.mutate { it.removeBetween(0L, outcome.historyClearedBefore) }
+        outcome.historyRangesToApply.forEach { r -> container.history.mutate { it.removeBetween(r.fromMillis, r.toMillis) } }
         outcome.historyLive?.let { live -> container.history.mutate { it.applySync(live, emptySet()) } }
         outcome.settings?.let { merged ->
             val values = SyncSettings.extract(merged)

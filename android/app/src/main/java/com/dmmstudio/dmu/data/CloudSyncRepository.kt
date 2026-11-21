@@ -10,6 +10,7 @@ import com.dmmstudio.dmu.core.SyncLocal
 import com.dmmstudio.dmu.core.SyncOpen
 import com.dmmstudio.dmu.core.SyncOutcome
 import com.dmmstudio.dmu.core.SyncSnapshot
+import com.dmmstudio.dmu.core.SyncHistoryRange
 import com.dmmstudio.dmu.core.SyncState
 import java.io.File
 import java.io.IOException
@@ -58,6 +59,14 @@ class CloudSyncRepository(private val context: Context, dir: File, private val p
     fun markHistoryCleared(nowMillis: Long) {
         if (!config.enabled) return
         commitState(loadState().copy(historyClearedMillis = nowMillis))
+    }
+
+    /** Користувач видалив історію за період [fromMillis, toMillis]: його буде поширено при наступній синхронізації. */
+    @Synchronized
+    fun markHistoryRangeCleared(fromMillis: Long, toMillis: Long, nowMillis: Long) {
+        if (!config.enabled || toMillis < fromMillis) return
+        val state = loadState()
+        commitState(state.copy(historyRanges = (state.historyRanges + SyncHistoryRange(fromMillis, toMillis, nowMillis)).takeLast(SyncSnapshot.MAX_HISTORY_RANGES)))
     }
 
     /** Вимкнення: забуває фразу й стан (наступне вмикання почнеться з чистого стану й не вважатиме закладки видаленими). */

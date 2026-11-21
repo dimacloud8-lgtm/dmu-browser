@@ -1652,6 +1652,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             else {
                 val now = System.currentTimeMillis()
                 container.history.mutate { it.removeBetween(now - historySinceMs, now) }
+                sync.historyRangeCleared(now - historySinceMs, now)
             }
         }
         if (cookies || siteData) WebConfig.clearAllSiteData(settings.profiles, cookies, siteData)
