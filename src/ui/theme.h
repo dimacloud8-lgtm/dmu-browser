@@ -6,6 +6,8 @@
 #include <QImage>
 #include <QList>
 #include <QPalette>
+#include <QSize>
+#include <QStringList>
 #include <QString>
 
 namespace dmu::theme {
@@ -67,7 +69,25 @@ void apply(const Settings &settings);
 // Copies `source` into `destination` as a JPEG that fits 1920x1200.
 bool importBackground(const QString &source, const QString &destination, QString *error);
 
-// "data:image/jpeg;base64,…" for the stored background (empty when unusable).
+// "data:image/<jpeg|png|gif|webp>;base64,…" for the stored background (empty when unusable or above 1.4 MB).
 QString backgroundDataUrl(const QString &path);
+
+// Image kind by content, not by file name: "image/jpeg" | "image/png" | "image/gif" | "image/webp" or empty.
+QString imageMimeType(const QByteArray &bytes);
+bool isAnimatedImageBytes(const QByteArray &bytes);
+bool isAnimatedImageFile(const QString &path);
+
+// Library of the user's own backgrounds (a folder inside the profile; files bg_<timestamp>.<ext>).
+QStringList libraryImages(const QString &libraryDir);  // newest first
+// Adds a picture: animated GIF/WebP/APNG are kept as they are (up to 1.4 MB); everything else becomes a JPEG that
+// fits 1920x1200. `notice` (optional) receives a non-fatal remark, `error` the reason of a failure.
+bool importToLibrary(const QString &source, const QString &libraryDir, QString *savedPath, QString *notice, QString *error);
+bool removeFromLibrary(const QString &libraryDir, const QString &path);  // only files inside libraryDir
+// Draws `source` into a `target` canvas exactly as the start page does: fit = cover | contain | stretch | center,
+// zoom 100..300 %, focal point posX/posY 0..100 %. Used by the editor preview and to bake a crop into a file.
+QImage renderBackground(const QImage &source, const QSize &target, const QString &fit, int zoom, int posX, int posY);
+
+// Stores an edited (cropped/rotated) picture as a new library item.
+bool saveEditedImage(const QImage &image, const QString &libraryDir, QString *savedPath);
 
 } // namespace dmu::theme

@@ -48,6 +48,7 @@ import androidx.webkit.WebViewFeature
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dmmstudio.dmu.DmuApplication
+import com.dmmstudio.dmu.core.BackgroundFit
 import com.dmmstudio.dmu.core.AiKey
 import com.dmmstudio.dmu.core.AiMessage
 import com.dmmstudio.dmu.core.AiMode
@@ -1428,39 +1429,124 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // ---------- appearance: custom start-page image ----------
 
+    /** Зображення старих версій (один файл); нова бібліотека лежить у [libraryDir]. */
     private val backgroundFile: File get() = File(app.filesDir, "profile/theme_bg.jpg")
+    private val libraryDir: File get() = File(app.filesDir, "profile/theme_library")
 
-    fun backgroundImagePath(): String? = backgroundFile.takeIf { it.isFile }?.path
+    /** Імена файлів бібліотеки власних фонів, найновіші першими. */
+    fun backgroundLibrary(): List<String> =
+        libraryDir.listFiles().orEmpty().map { it.name }.filter(BackgroundFit::isValidName).sortedDescending()
 
+    fun backgroundFile(name: String): File? =
+        if (BackgroundFit.isValidName(name)) File(libraryDir, name).takeIf { it.isFile } else null
+
+    /** Файл поточного власного фону: вибраний із бібліотеки, інакше єдине зображення старих версій. */
+    fun backgroundImagePath(): String? =
+        backgroundFile(settings.backgroundImage)?.path ?: backgroundFile.takeIf { it.isFile }?.path
+
+    /**
+     * Додає зображення в бібліотеку. Анімація (GIF / WebP / APNG) зберігається як є (до [BackgroundFit.MAX_ANIMATED_BYTES]),
+     * решта перетворюється на JPEG не більше 2048 px; завелика анімація зберігає лише перший кадр.
+     */
     fun importBackground(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { storeBackground(uri) }
+            when {
+                result == null -> toast("Не вдалося використати це зображення")
+                result == LIBRARY_FULL -> toast("Бібліотека заповнена: видаліть непотрібні зображення")
+                else -> {
+                    backgroundVersion++
+                    updateSettings { it.copy(startBackground = "custom", backgroundImage = result) }
+                }
+            }
+        }
+    }
+
+    private fun storeBackground(uri: Uri): String? = try {
+        if (backgroundLibrary().size >= BackgroundFit.MAX_LIBRARY_ITEMS) LIBRARY_FULL
+        else {
+            val resolver = app.contentResolver
+            val head = resolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                while (out.size() <= BackgroundFit.MAX_ANIMATED_BYTES) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                }
+                out.toByteArray()
+            }
+            val kind = head?.let(BackgroundFit::kind)
+            val animated = head != null && head.size <= BackgroundFit.MAX_ANIMATED_BYTES && BackgroundFit.isAnimated(head)
+            libraryDir.mkdirs()
+            val stamp = System.currentTimeMillis()
+            if (animated && kind != null && kind != "jpg") {
+                val name = "bg_$stamp.$kind"
+                val target = File(libraryDir, name)
+                val tmp = File(libraryDir, "$name.tmp")
+                tmp.writeBytes(head!!)
+                if (tmp.renameTo(target)) name else null
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / sample > 2_048 || bounds.outHeight / sample > 2_048) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                if (bitmap == null || bitmap.width < 64 || bitmap.height < 64) null
+                else saveJpeg(bitmap, "bg_$stamp.jpg")
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun saveJpeg(bitmap: android.graphics.Bitmap, name: String): String? {
+        val target = File(libraryDir, name)
+        val tmp = File(libraryDir, "$name.tmp")
+        libraryDir.mkdirs()
+        tmp.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+        bitmap.recycle()
+        return if (tmp.renameTo(target)) name else null
+    }
+
+    fun selectBackground(name: String) {
+        if (backgroundFile(name) == null) return
+        backgroundVersion++
+        updateSettings { it.copy(startBackground = "custom", backgroundImage = name) }
+    }
+
+    fun deleteBackground(name: String) {
+        backgroundFile(name)?.delete()
+        backgroundVersion++
+        if (settings.backgroundImage == name) {
+            updateSettings { it.copy(backgroundImage = "", startBackground = if (backgroundFile.isFile) "custom" else "none") }
+        }
+    }
+
+    /** Повертає звичайне (не анімоване) зображення; результат — новий елемент бібліотеки. */
+    fun rotateBackground(name: String, degrees: Int) {
+        val file = backgroundFile(name) ?: return
         viewModelScope.launch {
             val saved = withContext(Dispatchers.IO) {
                 try {
-                    val resolver = app.contentResolver
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                    var sample = 1
-                    while (bounds.outWidth / sample > 2_048 || bounds.outHeight / sample > 2_048) sample *= 2
-                    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-                    if (bitmap == null) false
+                    if (BackgroundFit.isAnimated(file.readBytes())) null
                     else {
-                        backgroundFile.parentFile?.mkdirs()
-                        val tmp = File(backgroundFile.path + ".tmp")
-                        tmp.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
-                        bitmap.recycle()
-                        tmp.renameTo(backgroundFile)
+                        val source = BitmapFactory.decodeFile(file.path) ?: return@withContext null
+                        val matrix = android.graphics.Matrix().apply { postRotate(degrees.toFloat()) }
+                        val rotated = android.graphics.Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+                        if (rotated !== source) source.recycle()
+                        saveJpeg(rotated, "bg_${System.currentTimeMillis()}.jpg")
                     }
                 } catch (_: Exception) {
-                    false
+                    null
                 }
             }
-            if (saved) {
-                backgroundVersion++
-                updateSettings { it.copy(startBackground = "custom") }
-            } else toast("Не вдалося використати це зображення")
+            if (saved != null) selectBackground(saved) else toast("Обертання доступне лише для звичайних зображень")
         }
     }
+
+    private companion object { const val LIBRARY_FULL = "#full" }
 
     fun applyTheme(mode: String, accent: String, background: String) {
         updateSettings { it.copy(themeMode = mode, accentColor = accent, startBackground = background) }

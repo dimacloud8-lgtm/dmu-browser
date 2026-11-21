@@ -29,6 +29,13 @@ const QStringList &animatedBackgroundIds()
     return ids;
 }
 
+const QStringList &backgroundFitModes()
+{
+    static const QStringList modes{QStringLiteral("cover"), QStringLiteral("contain"), QStringLiteral("stretch"),
+                                   QStringLiteral("center")};
+    return modes;
+}
+
 bool isValidStartBackground(const QString &id)
 {
     return id == QLatin1String("none") || id == QLatin1String("custom")
@@ -95,6 +102,11 @@ Settings loadSettings(const QString &path)
     s.accentFromImage = store.value("accentFromImage", defaults.accentFromImage).toBool();
     s.startBackground = store.value("startBackground").toString();
     s.backgroundDim = store.value("backgroundDim", defaults.backgroundDim).toInt();
+    s.backgroundFit = store.value("backgroundFit", defaults.backgroundFit).toString();
+    s.backgroundZoom = store.value("backgroundZoom", defaults.backgroundZoom).toInt();
+    s.backgroundPosX = store.value("backgroundPosX", defaults.backgroundPosX).toInt();
+    s.backgroundPosY = store.value("backgroundPosY", defaults.backgroundPosY).toInt();
+    s.backgroundBlur = store.value("backgroundBlur", defaults.backgroundBlur).toInt();
 
     if (!s.homepage.isEmpty() && url::fromUserInput(s.homepage, {}).isEmpty()) {
         s.homepage.clear();
@@ -116,6 +128,11 @@ Settings loadSettings(const QString &path)
         s.startBackground = QStringLiteral("none");
     }
     s.backgroundDim = qBound(0, s.backgroundDim, 80);
+    if (!backgroundFitModes().contains(s.backgroundFit)) s.backgroundFit = defaults.backgroundFit;
+    s.backgroundZoom = qBound(100, s.backgroundZoom, 300);
+    s.backgroundPosX = qBound(0, s.backgroundPosX, 100);
+    s.backgroundPosY = qBound(0, s.backgroundPosY, 100);
+    s.backgroundBlur = qBound(0, s.backgroundBlur, 20);
     if (s.startBackground == QLatin1String("none") || (s.startBackground == QLatin1String("custom") && s.backgroundImage.isEmpty())) {
         s.accentFromImage = false;
     }
@@ -164,6 +181,11 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("accentFromImage", s.accentFromImage);
     store.setValue("startBackground", s.startBackground);
     store.setValue("backgroundDim", s.backgroundDim);
+    store.setValue("backgroundFit", s.backgroundFit);
+    store.setValue("backgroundZoom", s.backgroundZoom);
+    store.setValue("backgroundPosX", s.backgroundPosX);
+    store.setValue("backgroundPosY", s.backgroundPosY);
+    store.setValue("backgroundBlur", s.backgroundBlur);
     store.setValue("webglEnabled", s.webglEnabled);
     store.setValue("fingerprintProtection", s.fingerprintProtection);
     store.setValue("approximateLocation", s.approximateLocation);

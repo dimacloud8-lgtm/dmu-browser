@@ -947,6 +947,75 @@ private slots:
         QVERIFY(!safe.contains("url(data:"));
     }
 
+    void startPageBackgroundFittingAndFormats()
+    {
+        StartPageModel model;
+        model.backgroundDataUrl = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        model.backgroundFit = "contain";
+        model.backgroundZoom = 150;
+        model.backgroundPosX = 20;
+        model.backgroundPosY = 80;
+        model.backgroundBlur = 6;
+        const QString html = buildStartPageHtml(model);
+        QVERIFY(html.contains("url(data:image/gif;base64,R0lGOD"));
+        QVERIFY(html.contains("20% 80%/contain"));
+        QVERIFY(html.contains("transform:scale(1.50)"));
+        QVERIFY(html.contains("transform-origin:20% 80%"));
+        QVERIFY(html.contains("blur(6px)"));
+
+        // out-of-range and hostile values are bounded or replaced
+        StartPageModel hostile;
+        hostile.backgroundDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+        hostile.backgroundFit = "cover;}body{display:none";
+        hostile.backgroundZoom = 9999;
+        hostile.backgroundPosX = -50;
+        hostile.backgroundBlur = 500;
+        const QString safe = buildStartPageHtml(hostile);
+        QVERIFY(!safe.contains("display:none"));
+        QVERIFY(safe.contains("0% 50%/cover"));
+        QVERIFY(safe.contains("transform:scale(3.00)"));
+        QVERIFY(safe.contains("blur(20px)"));
+
+        StartPageModel svg;  // only jpeg / png / gif / webp are accepted
+        svg.backgroundDataUrl = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+        QVERIFY(!buildStartPageHtml(svg).contains("url(data:"));
+    }
+
+    void backgroundFittingSettingsRoundTripAndClamping()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        const Settings defaults;
+        QCOMPARE(defaults.backgroundFit, QString("cover"));
+        QCOMPARE(defaults.backgroundZoom, 100);
+
+        Settings s;
+        s.backgroundFit = "contain";
+        s.backgroundZoom = 180;
+        s.backgroundPosX = 10;
+        s.backgroundPosY = 90;
+        s.backgroundBlur = 8;
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QCOMPARE(loaded.backgroundFit, QString("contain"));
+        QCOMPARE(loaded.backgroundZoom, 180);
+        QCOMPARE(loaded.backgroundPosX, 10);
+        QCOMPARE(loaded.backgroundPosY, 90);
+        QCOMPARE(loaded.backgroundBlur, 8);
+
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("backgroundFit", "../../etc");
+        raw.setValue("backgroundZoom", 5);
+        raw.setValue("backgroundPosX", 500);
+        raw.setValue("backgroundBlur", -4);
+        raw.sync();
+        const Settings bad = loadSettings(path);
+        QCOMPARE(bad.backgroundFit, defaults.backgroundFit);
+        QCOMPARE(bad.backgroundZoom, 100);
+        QCOMPARE(bad.backgroundPosX, 100);
+        QCOMPARE(bad.backgroundBlur, 0);
+    }
+
     void downloadSettingsDefaultsRoundTripAndClamping()
     {
         QTemporaryDir dir;

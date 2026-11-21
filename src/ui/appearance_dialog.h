@@ -8,6 +8,7 @@
 
 class QButtonGroup;
 class QCheckBox;
+class QGridLayout;
 class QLabel;
 class QRadioButton;
 class QSlider;
@@ -15,7 +16,8 @@ class QToolButton;
 
 namespace dmu {
 
-// Theme mode, accent colour and start-page background (built-in or own image). Changes are previewed live
+// Theme mode, accent colour and start-page background (built-in, or the user's own still/animated pictures from
+// a library; fitting is done in BackgroundEditorDialog). Changes are previewed live
 // through `preview`; cancelling restores the original settings.
 class AppearanceDialog final : public QDialog
 {
@@ -34,6 +36,8 @@ private:
     void selectBackground(const QString &id);
     void chooseImage();
     void removeImage();
+    void editBackground();
+    void selectLibraryImage(const QString &path);
     void refreshBackgrounds();
     void syncControls();
     void emitPreview();
@@ -48,8 +52,11 @@ private:
     QButtonGroup *swatches_{};
     QCheckBox *fromImage_{};
     QButtonGroup *backgrounds_{};
-    QToolButton *customTile_{};
+    QString libraryDir_;
+    QButtonGroup *library_{};
+    QGridLayout *libraryGrid_{};
     QPushButton *removeButton_{};
+    QPushButton *editButton_{};
     QSlider *dim_{};
     QLabel *dimLabel_{};
 };

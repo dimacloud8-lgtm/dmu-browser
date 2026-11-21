@@ -145,7 +145,7 @@ QString themeCss(const StartPageModel &model)
 {
     static const QRegularExpression hexColor(QStringLiteral("^#[0-9a-fA-F]{6}$"));
     static const QRegularExpression dataUrl(
-        QStringLiteral("^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$"));
+        QStringLiteral("^data:image/(?:jpeg|png|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$"));
 
     QString css;
     if (model.explicitScheme) {
@@ -169,12 +169,28 @@ QString themeCss(const StartPageModel &model)
         const QString heading = model.backgroundLight
             ? QStringLiteral("h1,footer{color:#14161a;opacity:.95;text-shadow:0 1px 8px rgba(255,255,255,.7)}")
             : QStringLiteral("h1,footer{color:#fff;opacity:.95;text-shadow:0 1px 8px rgba(0,0,0,.65)}");
+        // The picture lives on a fixed layer behind the page, so zoom, focal point and blur never touch the content.
+        static const QStringList fitModes{QStringLiteral("cover"), QStringLiteral("contain"), QStringLiteral("stretch"),
+                                          QStringLiteral("center")};
+        const QString fit = fitModes.contains(model.backgroundFit) ? model.backgroundFit : QStringLiteral("cover");
+        const QString size = fit == QLatin1String("stretch") ? QStringLiteral("100% 100%")
+            : fit == QLatin1String("center") ? QStringLiteral("auto") : fit;
+        const int posX = qBound(0, model.backgroundPosX, 100);
+        const int posY = qBound(0, model.backgroundPosY, 100);
+        const int blur = qBound(0, model.backgroundBlur, 20);
+        // Blur and zoom enlarge the layer a little so that no transparent edge appears.
+        const double zoom = qMax(qBound(100, model.backgroundZoom, 300) / 100.0, blur > 0 ? 1.06 : 1.0);
         css += QStringLiteral(
-            "body{background:linear-gradient(%1,%1),url(%2) center/cover fixed no-repeat}%3"
+            "body{background:var(--bg);position:relative;isolation:isolate}"
+            "body::before{content:\"\";position:fixed;inset:0;z-index:-1;"
+            "background:linear-gradient(%1,%1),url(%2) %6% %7%/%8 no-repeat;"
+            "transform:scale(%9);transform-origin:%6% %7%;filter:blur(%10px)}%3"
             ".tile,input[type=search]{background:%4;color:%5}")
                    .arg(veil, model.backgroundDataUrl, heading,
                         darkCards ? QStringLiteral("rgba(20,22,26,.78)") : QStringLiteral("rgba(255,255,255,.84)"),
-                        darkCards ? QStringLiteral("#e8eaed") : QStringLiteral("#1b1d21"));
+                        darkCards ? QStringLiteral("#e8eaed") : QStringLiteral("#1b1d21"),
+                        QString::number(posX), QString::number(posY), size,
+                        QString::number(zoom, 'f', 2), QString::number(blur));
     }
     return css;
 }

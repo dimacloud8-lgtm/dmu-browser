@@ -2,6 +2,7 @@
 #include "net/download_manager.h"
 #include "ui/library_dialog.h"
 #include "ui/appearance_dialog.h"
+#include "ui/background_editor_dialog.h"
 #include "data/permission_store.h"
 #include "ui/permissions_dialog.h"
 #include "ui/privacy_dashboard_dialog.h"
@@ -13,6 +14,7 @@
 #include "ui/theme.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QAbstractButton>
 #include <QDateTime>
 #include <QFile>
@@ -182,6 +184,123 @@ private slots:
         QVERIFY(theme::startBackgroundDataUrl(s).isEmpty() && theme::hasStartBackground(s));
         s.startBackground = "none";
         QVERIFY(!theme::hasStartBackground(s));
+    }
+
+    void backgroundLibraryAnimatedAndEditing()
+    {
+        QTemporaryDir dir;
+        const QString library = dir.filePath("theme/library");
+
+        // animated GIF is stored unchanged and recognised as animated
+        const QByteArray gif = QByteArray::fromBase64("R0lGODlhCAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAACAAIAAAIDwABCBxIsKDBgwgTKkwYEAAh+QQBCgABACwAAAAACAAIAIEAAP8AAAAAAAAAAAAIDwABCBxIsKDBgwgTKkwYEAA7");
+        QFile gifFile(dir.filePath("anim.gif"));
+        QVERIFY(gifFile.open(QIODevice::WriteOnly));
+        gifFile.write(gif);
+        gifFile.close();
+        QString saved, notice, error;
+        QVERIFY2(theme::importToLibrary(gifFile.fileName(), library, &saved, &notice, &error), qPrintable(error));
+        QVERIFY(saved.endsWith(".gif"));
+        QVERIFY(theme::isAnimatedImageFile(saved));
+        QVERIFY(theme::backgroundDataUrl(saved).startsWith("data:image/gif;base64,"));
+        QFile storedGif(saved);
+        QVERIFY(storedGif.open(QIODevice::ReadOnly));
+        QCOMPARE(storedGif.readAll(), gif);
+        storedGif.close();
+
+        // animated WebP is recognised by content
+        const QByteArray webp = QByteArray::fromBase64("UklGRsQAAABXRUJQVlA4WAoAAAACAAAABwAABwAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAAcAAAcAAGQAAAJWUDggMgAAADABAJ0BKggACAABQCYloAADcAD+8ut///mwP/bz/wR6Af//0uD//pcH//S4P/SkAAAAQU5NRkYAAAAAAAAAAAAHAAAHAABkAAAAVlA4IC4AAAA0AQCdASoIAAgAAAAmJaAAA3AA/vtV4///S4P/+lwf/9Lg/9Lg//rV5Vesq6AA");
+        QCOMPARE(theme::imageMimeType(webp), QString("image/webp"));
+        QVERIFY(theme::isAnimatedImageBytes(webp));
+
+        // a still PNG becomes a JPEG that fits the limits
+        QImage still(3000, 2000, QImage::Format_RGB32);
+        still.fill(QColor("#cc5500"));
+        QVERIFY(still.save(dir.filePath("still.png")));
+        QString stillPath;
+        QTest::qWait(5);  // file names carry a millisecond timestamp
+        QVERIFY2(theme::importToLibrary(dir.filePath("still.png"), library, &stillPath, &notice, &error), qPrintable(error));
+        QVERIFY(stillPath.endsWith(".jpg"));
+        QVERIFY(!theme::isAnimatedImageFile(stillPath));
+        QVERIFY(QImage(stillPath).width() <= 1920);
+        QCOMPARE(theme::libraryImages(library).size(), 2);
+        QCOMPARE(theme::libraryImages(library).first(), stillPath);  // newest first
+
+        // junk and files outside the library are refused
+        QFile junk(dir.filePath("junk.gif"));
+        QVERIFY(junk.open(QIODevice::WriteOnly));
+        junk.write("GIF89a-not-really-an-image");
+        junk.close();
+        QVERIFY(!theme::importToLibrary(junk.fileName(), library, &saved, &notice, &error));
+        QVERIFY(theme::backgroundDataUrl(junk.fileName()).isEmpty());
+        QVERIFY(!theme::removeFromLibrary(library, dir.filePath("still.png")));
+        QVERIFY(QFile::exists(dir.filePath("still.png")));
+        QVERIFY(theme::removeFromLibrary(library, stillPath));
+        QCOMPARE(theme::libraryImages(library).size(), 1);
+
+        // an edited picture is stored as a new JPEG item
+        QString editedPath;
+        QVERIFY(theme::saveEditedImage(QImage(80, 80, QImage::Format_RGB32), library, &editedPath));
+        QVERIFY(editedPath.endsWith(".jpg"));
+    }
+
+    void renderBackgroundFollowsCssRules()
+    {
+        QImage source(400, 200, QImage::Format_RGB32);
+        source.fill(Qt::black);
+        {
+            QPainter painter(&source);
+            painter.fillRect(0, 0, 200, 200, QColor("#ff0000"));    // left half red
+            painter.fillRect(200, 0, 200, 200, QColor("#0000ff"));  // right half blue
+        }
+        const QSize target(100, 100);
+        // cover, focal point left: only red is visible; right: only blue
+        QCOMPARE(theme::renderBackground(source, target, "cover", 100, 0, 50).pixelColor(50, 50), QColor("#ff0000"));
+        QCOMPARE(theme::renderBackground(source, target, "cover", 100, 100, 50).pixelColor(50, 50), QColor("#0000ff"));
+        // contain: letterbox above and below stays the neutral canvas colour
+        const QImage contain = theme::renderBackground(source, target, "contain", 100, 50, 50);
+        QCOMPARE(contain.pixelColor(25, 50), QColor("#ff0000"));
+        QCOMPARE(contain.pixelColor(50, 5), QColor("#202124"));
+        // zoom 200 % around the left edge enlarges red further
+        QCOMPARE(theme::renderBackground(source, target, "cover", 200, 0, 50).pixelColor(90, 50), QColor("#ff0000"));
+        // stretch fills everything; a null source gives the neutral canvas
+        QCOMPARE(theme::renderBackground(source, target, "stretch", 100, 50, 50).pixelColor(5, 5), QColor("#ff0000"));
+        QCOMPARE(theme::renderBackground(QImage(), target, "cover", 100, 50, 50).pixelColor(1, 1), QColor("#202124"));
+    }
+
+    void appearanceDialogLibraryAndEditor()
+    {
+        QTemporaryDir dir;
+        QImage image(640, 400, QImage::Format_RGB32);
+        image.fill(QColor("#3366cc"));
+        QVERIFY(image.save(dir.filePath("own.png")));
+        QString saved, notice, error;
+        QVERIFY(theme::importToLibrary(dir.filePath("own.png"), dir.filePath("theme/library"), &saved, &notice, &error));
+
+        Settings original;
+        QList<Settings> previews;
+        AppearanceDialog dialog(original, dir.filePath("theme/background.jpg"),
+                                [&previews](const Settings &s) { previews.append(s); });
+        QToolButton *tile = nullptr;
+        for (auto *button : dialog.findChildren<QToolButton *>()) {
+            if (button->property("libraryPath").toString() == saved) tile = button;
+        }
+        QVERIFY(tile);
+        tile->click();
+        QCOMPARE(dialog.result().startBackground, QString("custom"));
+        QCOMPARE(dialog.result().backgroundImage, saved);
+        QCOMPARE(previews.last().backgroundImage, saved);
+
+        BackgroundEditorDialog editor(dialog.result(), dir.filePath("theme/library"));
+        for (auto *combo : editor.findChildren<QComboBox *>()) combo->setCurrentIndex(1);  // contain
+        QCOMPARE(editor.result().backgroundFit, QString("contain"));
+        for (auto *slider : editor.findChildren<QSlider *>()) slider->setValue(slider->maximum());
+        QCOMPARE(editor.result().backgroundZoom, 300);
+        QCOMPARE(editor.result().backgroundBlur, 20);
+        for (auto *button : editor.findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("Скинути")) button->click();
+        }
+        QCOMPARE(editor.result().backgroundZoom, 100);
+        QCOMPARE(editor.result().backgroundFit, QString("cover"));
     }
 
     void appearanceDialogPresetsAndBackgrounds()

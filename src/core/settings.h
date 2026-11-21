@@ -47,7 +47,15 @@ struct Settings {
     bool approximateLocation{false};               // coarsen geolocation given to sites (~1.5 km)
     int permissionAutoRevokeDays{30};              // 0 = never; idle "allow" rules are revoked after N days
     int backgroundDim{25};                         // 0..80, % of the darkening layer over the background
+    QString backgroundFit{QStringLiteral("cover")};  // cover | contain | stretch | center
+    int backgroundZoom{100};                       // 100..300 %, extra scale around the focal point
+    int backgroundPosX{50};                        // 0..100 %, focal point (horizontal)
+    int backgroundPosY{50};                        // 0..100 %, focal point (vertical)
+    int backgroundBlur{0};                         // 0..20 px
 };
+
+// Allowed values of Settings::backgroundFit.
+const QStringList &backgroundFitModes();
 
 // Built-in start-page backgrounds (same set as the Android app). "none" and
 // "custom" are valid values of Settings::startBackground but are not built in.

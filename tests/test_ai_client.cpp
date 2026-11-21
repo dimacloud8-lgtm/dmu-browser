@@ -154,6 +154,7 @@ private slots:
         QFile raw(dir.filePath(QStringLiteral("sub/ai_key.bin")));
         QVERIFY(raw.open(QIODevice::ReadOnly));
         QVERIFY(!raw.readAll().contains("sk-ant"));  // на диску лише шифротекст
+        raw.close();  // Windows не дозволяє видалити відкритий файл
         QVERIFY(store.remove());
         QVERIFY(!store.has());
     }

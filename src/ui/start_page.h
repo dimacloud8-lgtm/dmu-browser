@@ -14,9 +14,14 @@ struct StartPageModel {
     bool explicitScheme{false};   // false: follow prefers-color-scheme
     bool dark{false};             // used when explicitScheme is true
     QString accent;               // "#RRGGBB" or empty
-    QString backgroundDataUrl;    // "data:image/jpeg;base64,…" or empty
+    QString backgroundDataUrl;    // "data:image/{jpeg|png|gif|webp};base64,…" or empty
     bool backgroundLight{false};  // light artwork: dark text, white veil
     int backgroundDim{25};        // 0..80, % of the veil
+    QString backgroundFit{QStringLiteral("cover")};  // cover | contain | stretch | center
+    int backgroundZoom{100};      // 100..300 %
+    int backgroundPosX{50};       // 0..100 % focal point
+    int backgroundPosY{50};
+    int backgroundBlur{0};        // 0..20 px
     QString animation;            // "anim_aurora" | "anim_stars" | "anim_grid" | "anim_waves" or empty
 };
 

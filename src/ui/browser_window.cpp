@@ -1063,6 +1063,11 @@ void BrowserWindow::showStartPage(BrowserTab *tab)
     model.backgroundLight = settings_.startBackground != QLatin1String("custom")
         && theme::isLightBackground(settings_.startBackground);
     model.backgroundDim = settings_.backgroundDim;
+    model.backgroundFit = settings_.backgroundFit;
+    model.backgroundZoom = settings_.backgroundZoom;
+    model.backgroundPosX = settings_.backgroundPosX;
+    model.backgroundPosY = settings_.backgroundPosY;
+    model.backgroundBlur = settings_.backgroundBlur;
     tab->showInternalHtml(buildStartPageHtml(model));
 }
 
@@ -1388,6 +1393,11 @@ void BrowserWindow::previewAppearance(const Settings &appearance)
     settings_.accentFromImage = appearance.accentFromImage;
     settings_.startBackground = appearance.startBackground;
     settings_.backgroundDim = appearance.backgroundDim;
+    settings_.backgroundFit = appearance.backgroundFit;
+    settings_.backgroundZoom = appearance.backgroundZoom;
+    settings_.backgroundPosX = appearance.backgroundPosX;
+    settings_.backgroundPosY = appearance.backgroundPosY;
+    settings_.backgroundBlur = appearance.backgroundBlur;
     theme::apply(settings_);
     refreshStartPages();
 }
@@ -1493,6 +1503,11 @@ void BrowserWindow::openAppearance()
     userSettings_.accentFromImage = dialog.result().accentFromImage;
     userSettings_.startBackground = dialog.result().startBackground;
     userSettings_.backgroundDim = dialog.result().backgroundDim;
+    userSettings_.backgroundFit = dialog.result().backgroundFit;
+    userSettings_.backgroundZoom = dialog.result().backgroundZoom;
+    userSettings_.backgroundPosX = dialog.result().backgroundPosX;
+    userSettings_.backgroundPosY = dialog.result().backgroundPosY;
+    userSettings_.backgroundBlur = dialog.result().backgroundBlur;
     previewAppearance(userSettings_);
     if (!saveSettings(dataRoot_ + QStringLiteral("/settings.ini"), userSettings_)) {
         QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Не вдалося зберегти оформлення."));

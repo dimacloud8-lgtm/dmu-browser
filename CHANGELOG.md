@@ -1,3 +1,21 @@
+# v0.20.0 — бібліотека фонів, анімовані зображення, редактор підгонки
+
+## Виправлено (логи GitHub Actions)
+- Windows: `dmu_ai_client_tests` падав на `store.remove()` — у тесті файл лишався відкритим (Windows не видаляє відкриті файли). Додано `raw.close()`.
+- Фон стартової сторінки: ліміт data-URL знижено до 1,4 МБ (WebEngine `setHtml` не приймає понад 2 МБ), JPEG стискається адаптивно.
+
+## Windows
+- Бібліотека власних зображень (до 40, `theme/library`): додавання кількох файлів, мініатюри, видалення. Старе єдине зображення підхоплюється.
+- Анімовані GIF / WebP / APNG зберігаються без змін і програються; завелика анімація (> 1,4 МБ) зберігає перший кадр з повідомленням.
+- Редактор фону (`ui/background_editor_dialog`): підгонка (заповнити / вмістити / розтягнути / по центру), масштаб 100–300 %, зсув перетягуванням і коліщатком, розмиття 0–20 px, повернення на 90°, «зберегти видиму частину як нове», скидання.
+- Налаштування `backgroundFit/Zoom/PosX/PosY/Blur` з перевіркою діапазонів; стартова сторінка приймає лише JPEG/PNG/GIF/WebP, що декодуються.
+- Тести: `backgroundLibraryAnimatedAndEditing`, `renderBackgroundFollowsCssRules`, `appearanceDialogLibraryAndEditor`, `startPageBackgroundFittingAndFormats`, `backgroundFittingSettingsRoundTripAndClamping`. Усі 11 наборів проходять на Qt 6.4.2 (Linux).
+
+## Android
+- Бібліотека (`profile/theme_library`, імена `bg_<мс>.<ext>`, перевірка проти обходу шляху), анімація через `ImageDecoder` (Android 9+), редактор підгонки (перетягування, режими, масштаб, зсув, розмиття Android 12+, повернення, видалення).
+- Чиста логіка: `core/BackgroundFit.kt` + `BackgroundFitTest` (5 тестів пройдено на Kotlin 2.0.21 через shim JUnit). Файли `FeatureScreens.kt`, `BrowserViewModel.kt` не збиралися — потрібен CI `build-android`.
+- Обмеження: підгонка лише для власних зображень; відео-фон не підтримується.
+
 # v0.19.1 — виправлення збірки CI, Split View для Windows (пункт 11)
 
 ## Виправлено (логи GitHub Actions)

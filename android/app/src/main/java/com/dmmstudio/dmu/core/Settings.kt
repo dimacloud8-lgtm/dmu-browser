@@ -27,6 +27,12 @@ data class Settings(
     val torSocks: String = "127.0.0.1:9050",         // SOCKS5 endpoint (Orbot / Tor) for Tor tabs
     val startBackground: String = "neon_shield",     // see Backgrounds.ids; "custom" => user image
     val backgroundDim: Int = 25,                     // 0..80, % of dark overlay on the background
+    val backgroundImage: String = "",                // вибране власне зображення з бібліотеки (ім'я файлу bg_*.ext)
+    val backgroundFit: String = "cover",             // cover | contain | stretch | center (лише власне зображення)
+    val backgroundZoom: Int = 100,                   // 100..300 %
+    val backgroundPosX: Int = 50,                    // 0..100 %, фокус по горизонталі
+    val backgroundPosY: Int = 50,                    // 0..100 %, фокус по вертикалі
+    val backgroundBlur: Int = 0,                     // 0..20 dp (Android 12+)
     val forceZoom: Boolean = true,                   // allow pinch zoom even where the page forbids it
     val offerSavePasswords: Boolean = true,
     val profiles: List<String> = emptyList(),        // extra isolated profiles (names validated by ProfileNames)
@@ -59,7 +65,9 @@ data class Settings(
             "translateOffer" to translateOffer, "safeBrowsing" to safeBrowsing, "sleepingTabs" to sleepingTabs,
             "sleepAfterMinutes" to sleepAfterMinutes, "themeMode" to themeMode, "accentColor" to accentColor,
             "textZoom" to textZoom, "torSocks" to torSocks, "startBackground" to startBackground,
-            "backgroundDim" to backgroundDim, "forceZoom" to forceZoom, "offerSavePasswords" to offerSavePasswords,
+            "backgroundDim" to backgroundDim, "backgroundImage" to backgroundImage, "backgroundFit" to backgroundFit,
+            "backgroundZoom" to backgroundZoom, "backgroundPosX" to backgroundPosX, "backgroundPosY" to backgroundPosY,
+            "backgroundBlur" to backgroundBlur, "forceZoom" to forceZoom, "offerSavePasswords" to offerSavePasswords,
             "profiles" to profiles, "fingerprintProtection" to fingerprintProtection,
             "approximateLocation" to approximateLocation, "permissionAutoRevokeDays" to permissionAutoRevokeDays,
             "downloadParts" to downloadParts, "downloadConcurrent" to downloadConcurrent,
@@ -105,6 +113,12 @@ data class Settings(
                 torSocks = o["torSocks"].asString(d.torSocks).takeIf { UrlUtils.parseHostPort(it) != null } ?: d.torSocks,
                 startBackground = o["startBackground"].asString(d.startBackground).takeIf { it in Backgrounds.ids } ?: d.startBackground,
                 backgroundDim = o["backgroundDim"].asInt(d.backgroundDim).coerceIn(0, 80),
+                backgroundImage = o["backgroundImage"].asString(d.backgroundImage).takeIf { it.isEmpty() || BackgroundFit.isValidName(it) } ?: d.backgroundImage,
+                backgroundFit = o["backgroundFit"].asString(d.backgroundFit).takeIf { it in BackgroundFit.modes } ?: d.backgroundFit,
+                backgroundZoom = o["backgroundZoom"].asInt(d.backgroundZoom).coerceIn(100, 300),
+                backgroundPosX = o["backgroundPosX"].asInt(d.backgroundPosX).coerceIn(0, 100),
+                backgroundPosY = o["backgroundPosY"].asInt(d.backgroundPosY).coerceIn(0, 100),
+                backgroundBlur = o["backgroundBlur"].asInt(d.backgroundBlur).coerceIn(0, 20),
                 forceZoom = o["forceZoom"].asBool(d.forceZoom),
                 offerSavePasswords = o["offerSavePasswords"].asBool(d.offerSavePasswords),
                 profiles = o["profiles"].asList().orEmpty().mapNotNull { (it as? String)?.takeIf(ProfileNames::isValid) }.distinct().take(ProfileNames.MAX),

@@ -1,5 +1,6 @@
 #include "appearance_dialog.h"
 
+#include "background_editor_dialog.h"
 #include "theme.h"
 
 #include <QButtonGroup>
@@ -15,6 +16,8 @@
 #include <QMessageBox>
 #include <QIcon>
 #include <QPixmap>
+#include <QScrollArea>
+#include <QFileInfo>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSignalBlocker>
@@ -30,6 +33,7 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
       destination_(std::move(backgroundDestination)), preview_(std::move(preview))
 {
     setWindowTitle(QStringLiteral("Оформлення"));
+    libraryDir_ = QFileInfo(destination_).absolutePath() + QStringLiteral("/library");
     auto *layout = new QVBoxLayout(this);
 
     // --- overall appearance
@@ -113,18 +117,30 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
         const auto tile = addTile(background.id, background.name, theme::backgroundResourcePath(background.id, true));
         connect(tile, &QToolButton::clicked, this, [this, id = background.id] { selectBackground(id); });
     }
-    customTile_ = addTile(QStringLiteral("custom"), QStringLiteral("Своє фото…"), {});
-    connect(customTile_, &QToolButton::clicked, this, [this] {
-        if (settings_.backgroundImage.isEmpty()) chooseImage();
-        else selectBackground(QStringLiteral("custom"));
-    });
     backgrounds_->setExclusive(true);
     imageLayout->addLayout(grid);
 
+    // --- library of the user's own pictures (still and animated)
+    auto *libraryLabel = new QLabel(QStringLiteral("Мої зображення (JPG, PNG, WebP, GIF — у т.ч. анімовані):"), imageBox);
+    imageLayout->addWidget(libraryLabel);
+    auto *libraryHost = new QWidget(imageBox);
+    libraryGrid_ = new QGridLayout(libraryHost);
+    libraryGrid_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    library_ = new QButtonGroup(this);
+    library_->setExclusive(false);
+    auto *libraryScroll = new QScrollArea(imageBox);
+    libraryScroll->setWidgetResizable(true);
+    libraryScroll->setMinimumHeight(110);
+    libraryScroll->setMaximumHeight(200);
+    libraryScroll->setWidget(libraryHost);
+    imageLayout->addWidget(libraryScroll);
+
     auto *imageButtons = new QHBoxLayout;
-    auto *choose = new QPushButton(QStringLiteral("Вибрати своє зображення…"), imageBox);
-    removeButton_ = new QPushButton(QStringLiteral("Видалити своє зображення"), imageBox);
+    auto *choose = new QPushButton(QStringLiteral("Додати зображення…"), imageBox);
+    editButton_ = new QPushButton(QStringLiteral("Редагувати та підігнати…"), imageBox);
+    removeButton_ = new QPushButton(QStringLiteral("Видалити з бібліотеки"), imageBox);
     imageButtons->addWidget(choose);
+    imageButtons->addWidget(editButton_);
     imageButtons->addWidget(removeButton_);
     imageButtons->addStretch(1);
     imageLayout->addLayout(imageButtons);
@@ -164,6 +180,7 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
     });
     connect(choose, &QPushButton::clicked, this, &AppearanceDialog::chooseImage);
     connect(removeButton_, &QPushButton::clicked, this, &AppearanceDialog::removeImage);
+    connect(editButton_, &QPushButton::clicked, this, &AppearanceDialog::editBackground);
     connect(dim_, &QSlider::valueChanged, this, [this](int value) {
         settings_.backgroundDim = (value + 2) / 5 * 5;  // 5 % steps
         syncControls();
@@ -221,30 +238,42 @@ void AppearanceDialog::selectBackground(const QString &id)
     emitPreview();
 }
 
-void AppearanceDialog::chooseImage()
+void AppearanceDialog::selectLibraryImage(const QString &path)
 {
-    const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("Зображення для теми"), QString(),
-        QStringLiteral("Зображення (*.jpg *.jpeg *.png *.bmp *.webp)"));
-    if (file.isEmpty()) {
-        refreshBackgrounds();  // a cancelled pick must not leave the tile checked
-        return;
-    }
-    QString error;
-    if (!theme::importBackground(file, destination_, &error)) {
-        QMessageBox::warning(this, windowTitle(), error);
-        refreshBackgrounds();
-        return;
-    }
-    settings_.backgroundImage = destination_;
+    settings_.backgroundImage = path;
     settings_.startBackground = QStringLiteral("custom");
     refreshBackgrounds();
-    syncControls();
     emitPreview();
+}
+
+void AppearanceDialog::chooseImage()
+{
+    const QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("Зображення для теми"), QString(),
+        QStringLiteral("Зображення (*.jpg *.jpeg *.png *.bmp *.webp *.gif)"));
+    QString lastSaved;
+    for (const QString &file : files) {
+        QString saved, notice, error;
+        if (!theme::importToLibrary(file, libraryDir_, &saved, &notice, &error)) {
+            QMessageBox::warning(this, windowTitle(), error);
+            continue;
+        }
+        if (!notice.isEmpty()) QMessageBox::information(this, windowTitle(), notice);
+        lastSaved = saved;
+    }
+    if (lastSaved.isEmpty()) {
+        refreshBackgrounds();  // a cancelled pick must not change the selection
+        return;
+    }
+    selectLibraryImage(lastSaved);
 }
 
 void AppearanceDialog::removeImage()
 {
-    QFile::remove(destination_);
+    if (settings_.backgroundImage.isEmpty()) return;
+    const QString path = settings_.backgroundImage;
+    if (!theme::removeFromLibrary(libraryDir_, path) && QFileInfo(path).absoluteFilePath() == QFileInfo(destination_).absoluteFilePath()) {
+        QFile::remove(destination_);  // the single image of older versions
+    }
     settings_.backgroundImage.clear();
     if (settings_.startBackground == QLatin1String("custom")) {
         settings_.startBackground = QStringLiteral("none");
@@ -255,17 +284,54 @@ void AppearanceDialog::removeImage()
     emitPreview();
 }
 
-// Thumbnail of the user's own image on its tile.
+void AppearanceDialog::editBackground()
+{
+    BackgroundEditorDialog editor(settings_, libraryDir_, this);
+    if (editor.exec() != QDialog::Accepted) return;
+    settings_.backgroundFit = editor.result().backgroundFit;
+    settings_.backgroundZoom = editor.result().backgroundZoom;
+    settings_.backgroundPosX = editor.result().backgroundPosX;
+    settings_.backgroundPosY = editor.result().backgroundPosY;
+    settings_.backgroundBlur = editor.result().backgroundBlur;
+    settings_.backgroundImage = editor.result().backgroundImage;
+    settings_.startBackground = editor.result().startBackground;
+    refreshBackgrounds();
+    emitPreview();
+}
+
+// Rebuilds the thumbnails of the user's own pictures.
 void AppearanceDialog::refreshBackgrounds()
 {
-    const bool hasCustom = !settings_.backgroundImage.isEmpty();
-    if (hasCustom) {
-        const QPixmap pixmap(settings_.backgroundImage);
-        customTile_->setIcon(QIcon(pixmap.scaled(QSize(240, 150), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)));
-    } else {
-        customTile_->setIcon(QIcon());
+    for (QAbstractButton *button : library_->buttons()) {
+        library_->removeButton(button);
+        libraryGrid_->removeWidget(button);
+        button->deleteLater();
     }
-    removeButton_->setEnabled(hasCustom);
+    QStringList paths = theme::libraryImages(libraryDir_);
+    if (QFileInfo::exists(destination_) && !paths.contains(QFileInfo(destination_).absoluteFilePath())) {
+        paths.append(QFileInfo(destination_).absoluteFilePath());  // the single image of older versions
+    }
+    if (!settings_.backgroundImage.isEmpty() && !paths.contains(settings_.backgroundImage)
+        && QFileInfo::exists(settings_.backgroundImage)) {
+        paths.append(settings_.backgroundImage);
+    }
+    constexpr int Columns = 5;
+    int index = 0;
+    for (const QString &path : std::as_const(paths)) {
+        auto *tile = new QToolButton(libraryGrid_->parentWidget());
+        tile->setCheckable(true);
+        tile->setProperty("libraryPath", path);
+        tile->setIconSize(QSize(100, 62));
+        tile->setIcon(QIcon(QPixmap(path).scaled(QSize(200, 124), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation)));
+        const bool animated = theme::isAnimatedImageFile(path);
+        tile->setText(animated ? QStringLiteral("▶ анімація") : QString());
+        tile->setToolButtonStyle(animated ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonIconOnly);
+        tile->setToolTip(QFileInfo(path).fileName());
+        library_->addButton(tile);
+        libraryGrid_->addWidget(tile, index / Columns, index % Columns);
+        connect(tile, &QToolButton::clicked, this, [this, path] { selectLibraryImage(path); });
+        ++index;
+    }
     syncControls();
 }
 
@@ -276,6 +342,13 @@ void AppearanceDialog::syncControls()
         const QSignalBlocker block(button);
         button->setChecked(button->property("backgroundId").toString() == settings_.startBackground);
     }
+    const bool custom = settings_.startBackground == QLatin1String("custom");
+    for (QAbstractButton *button : library_->buttons()) {
+        const QSignalBlocker block(button);
+        button->setChecked(custom && button->property("libraryPath").toString() == settings_.backgroundImage);
+    }
+    removeButton_->setEnabled(custom && !settings_.backgroundImage.isEmpty());
+    editButton_->setEnabled(!theme::isAnimatedBackground(settings_.startBackground) && theme::hasStartBackground(settings_));
     const bool hasImage = !theme::startBackgroundImage(settings_).isNull();  // animated: no image to sample
     fromImage_->setEnabled(hasImage);
     {
