@@ -241,6 +241,12 @@ border:1px solid var(--line);color:inherit;text-decoration:none}
 .tile span{font-size:13px;opacity:.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 footer{margin:auto 0 18px;padding-top:40px;font-size:12px;opacity:.55;text-align:center}
 .badge{margin:0 auto 18px;width:fit-content;padding:4px 14px;border-radius:14px;background:var(--accent);color:#fff;font-size:13px}
+.tile{animation:dmuIn .45s ease-out both;transition:transform .15s ease,box-shadow .15s ease}
+.tile:hover{transform:translateY(-3px);box-shadow:0 6px 18px rgba(0,0,0,.25)}
+.tile:nth-child(2){animation-delay:.05s}.tile:nth-child(3){animation-delay:.1s}.tile:nth-child(4){animation-delay:.15s}
+.tile:nth-child(n+5){animation-delay:.2s}
+@keyframes dmuIn{from{opacity:0;transform:translateY(10px)}}
+@media(prefers-reduced-motion:reduce){.tile{animation:none;transition:none}.tile:hover{transform:none}}
 %8</style>
 %9<main>%1<h1>DMU</h1>
 <form action="%2" method="get">%3<input type="search" name="%4" placeholder="Пошук або адреса" autofocus autocomplete="off"><button>Знайти</button></form>

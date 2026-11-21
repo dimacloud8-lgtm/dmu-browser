@@ -949,6 +949,7 @@ private slots:
 
     void startPageBackgroundFittingAndFormats()
     {
+        QVERIFY(buildStartPageHtml(StartPageModel()).contains("prefers-reduced-motion"));  // animations respect the OS setting
         StartPageModel model;
         model.backgroundDataUrl = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
         model.backgroundFit = "contain";
