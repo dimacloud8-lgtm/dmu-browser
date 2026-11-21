@@ -1,6 +1,7 @@
 #include "browser_tab.h"
 #include <QWebEngineLoadingInfo>
 #include "split_pane.h"
+#include "tabs/split_layout.h"
 #include "web_view.h"
 
 #include "core/url_utils.h"
@@ -51,6 +52,14 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     webView->setTranslateAvailable(true);
     webView->setSplitLinkAvailable(true);
     connect(webView, &WebView::splitLinkRequested, this, [this](const QUrl &url) { openSplit(url); });
+    // Посилання з бічної панелі можна скинути на основну сторінку (і навпаки): лише адреса, яку щойно наводили в іншій панелі.
+    webView->setLinkDropAcceptor([this](const QUrl &url) { return pane_ && !paneHovered_.isEmpty() && url == paneHovered_; });
+    connect(webView, &WebView::linkDropped, this, [this](const QUrl &url) {
+        paneHovered_.clear();
+        view_->load(url);
+    });
+    contentSplitter_->setChildrenCollapsible(false);
+    connect(contentSplitter_, &QSplitter::splitterMoved, this, [this] { clampSplitRatio(); });
     connect(webView, &WebView::searchRequested, this, &BrowserTab::searchRequested);
     connect(webView, &WebView::translateRequested, this, &BrowserTab::translateRequested);
     page_ = new BrowserPage(services.profile, services.policy, view_);
@@ -122,6 +131,7 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
         emit statusMessage(QStringLiteral("Навігацію заблоковано: ") + blocked.toDisplayString());
     });
     connect(page_, &QWebEnginePage::linkHovered, this, [this](const QUrl &link) {
+        mainHovered_ = link;
         emit statusMessage(link.toDisplayString());
     });
 }
@@ -135,6 +145,12 @@ void BrowserTab::openSplit(const QUrl &url)
         contentSplitter_->setStretchFactor(1, 1);
         const int half = qMax(1, contentSplitter_->width() / 2);
         contentSplitter_->setSizes({half, half});
+        pane_->view()->setLinkDropAcceptor([this](const QUrl &url) { return !mainHovered_.isEmpty() && url == mainHovered_; });
+        connect(pane_, &SplitPane::linkHovered, this, [this](const QUrl &link) { paneHovered_ = link; });
+        connect(pane_, &SplitPane::linkDropped, this, [this](const QUrl &url) {
+            mainHovered_.clear();
+            if (pane_) pane_->load(url);
+        });
         connect(pane_, &SplitPane::closeRequested, this, &BrowserTab::closeSplit);
         connect(pane_, &SplitPane::statusMessage, this, &BrowserTab::statusMessage);
         connect(pane_, &SplitPane::pageVisited, this, &BrowserTab::pageVisited);
@@ -154,7 +170,46 @@ void BrowserTab::closeSplit()
     if (!pane_) return;
     pane_->deleteLater();
     pane_ = nullptr;
+    paneHovered_.clear();
     emit splitStateChanged(false);
+}
+
+// Межі пропорцій спільні з Android (tabs::SplitLayout: 20–80 %).
+void BrowserTab::clampSplitRatio()
+{
+    const QList<int> sizes = contentSplitter_->sizes();
+    if (sizes.size() != 2 || sizes[0] + sizes[1] <= 0) return;
+    const double ratio = static_cast<double>(sizes[0]) / (sizes[0] + sizes[1]);
+    const double clamped = tabs::SplitLayout{}.withRatio(ratio).ratio;
+    if (!qFuzzyCompare(ratio + 1.0, clamped + 1.0)) rebalanceSplit(clamped);
+}
+
+void BrowserTab::rebalanceSplit(double ratio)
+{
+    const int total = contentSplitter_->orientation() == Qt::Horizontal ? contentSplitter_->width() : contentSplitter_->height();
+    const int first = static_cast<int>(total * ratio);
+    contentSplitter_->setSizes({first, qMax(1, total - first)});
+}
+
+void BrowserTab::swapSplitPanes()
+{
+    if (!pane_) return;
+    const QList<int> sizes = contentSplitter_->sizes();
+    const bool paneIsFirst = contentSplitter_->indexOf(pane_) == 0;
+    contentSplitter_->insertWidget(paneIsFirst ? 1 : 0, pane_);
+    if (sizes.size() == 2) contentSplitter_->setSizes({sizes[1], sizes[0]});
+}
+
+void BrowserTab::toggleSplitOrientation()
+{
+    if (!pane_) return;
+    contentSplitter_->setOrientation(contentSplitter_->orientation() == Qt::Horizontal ? Qt::Vertical : Qt::Horizontal);
+    rebalanceSplit(0.5);
+}
+
+void BrowserTab::resetSplitRatio()
+{
+    if (pane_) rebalanceSplit(0.5);
 }
 
 void BrowserTab::toggleSplit()

@@ -1,6 +1,7 @@
 #include "browser_window.h"
 
 #include "browser_tab.h"
+#include "tab_widget.h"
 #include "core/video.h"
 
 #include <QActionGroup>

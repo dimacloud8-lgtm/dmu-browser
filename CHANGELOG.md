@@ -1,3 +1,18 @@
+# v0.19.1 — виправлення збірки CI, Split View для Windows (пункт 11)
+
+## Виправлено (логи GitHub Actions)
+- Збірка Linux і Windows падала в `src/ui/browser_window_sync.cpp:58` (`invalid use of incomplete type 'dmu::TabWidget'` / C2027): додано `#include "tab_widget.h"`. Той самий пропуск попереджено у `browser_window_video.cpp` (використовує `tabs_->count()`).
+- Перевірка: увесь проєкт (DMU + 11 наборів тестів) зібрано на Qt 6.4.2 з WebEngine; усі тести проходять (`dmu_tests` — з виставленим `TZ`, див. нижче).
+
+## Windows: розширений Split View
+- Межі пропорцій 20–80 % (спільна логіка `tabs::SplitLayout` з Android), панелі не згортаються повністю.
+- Меню: «Розділений екран: поміняти панелі», «…горизонтально/вертикально», «…рівні частини».
+- Перетягування посилань між панелями: посилання, перетягнуте з однієї панелі, відкривається в іншій (приймається лише адреса, яку щойно наводили в сусідній панелі; лише http/https).
+- Файли: `ui/web_view.{h,cpp}`, `ui/split_pane.{h,cpp}`, `ui/browser_tab.{h,cpp}`, `ui/browser_window.cpp`; інтеграційний тест `splitScreenShowsTwoPages` розширено (у реальному Chromium пройдено).
+
+## Примітка
+- Тест `historyPresets` залежить від часової зони середовища (`QDateTime::timeZone()` у Qt 6.4 без `TZ`); у CI з Qt 6.8 проходить, локально — із `TZ=Europe/Kyiv`.
+
 # v0.19.0 — Smart Video Player для Windows (пункт 4)
 
 - За основу взято архів «v0_19_2» (за змістом 0.18.2): він містить усе з 0.18.0 (Cloud Sync) плюс Windows AI Assistant і TTS, тож жодних файлів не втрачено.

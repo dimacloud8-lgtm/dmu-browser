@@ -81,7 +81,11 @@ SplitPane::SplitPane(const TabServices &services, std::function<QUrl(const QStri
         emit statusMessage(QStringLiteral("Навігацію заблоковано: ") + blocked.toDisplayString());
     });
     connect(page_, &QWebEnginePage::linkHovered, this,
-            [this](const QUrl &link) { emit statusMessage(link.toDisplayString()); });
+            [this](const QUrl &link) {
+                emit linkHovered(link);
+                emit statusMessage(link.toDisplayString());
+            });
+    connect(view_, &WebView::linkDropped, this, &SplitPane::linkDropped);
     updateButtons();
 }
 

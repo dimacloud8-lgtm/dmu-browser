@@ -1,10 +1,63 @@
 #include "web_view.h"
 
+#include <QChildEvent>
 #include <QContextMenuEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QMenu>
 #include <QWebEngineContextMenuRequest>
 
 namespace dmu {
+
+QUrl WebView::dropUrl(const QMimeData *mime)
+{
+    if (!mime) return {};
+    QUrl url;
+    if (mime->hasUrls() && !mime->urls().isEmpty()) url = mime->urls().first();
+    else if (mime->hasText()) url = QUrl(mime->text().trimmed(), QUrl::StrictMode);
+    const QString scheme = url.scheme();
+    return (scheme == QLatin1String("http") || scheme == QLatin1String("https")) ? url : QUrl();
+}
+
+// Chromium отримує події перетягування в дочірньому віджеті рендерера, тому фільтр ставиться на нього.
+bool WebView::event(QEvent *event)
+{
+    if (event->type() == QEvent::ChildAdded) {
+        if (auto *widget = qobject_cast<QWidget *>(static_cast<QChildEvent *>(event)->child())) widget->installEventFilter(this);
+    }
+    return QWebEngineView::event(event);
+}
+
+bool WebView::eventFilter(QObject *watched, QEvent *event)
+{
+    if (!dropAcceptor_) return QWebEngineView::eventFilter(watched, event);
+    switch (event->type()) {
+    case QEvent::DragEnter:
+    case QEvent::DragMove: {
+        auto *drag = static_cast<QDropEvent *>(event);
+        const QUrl url = dropUrl(drag->mimeData());
+        if (!url.isEmpty() && dropAcceptor_(url)) {
+            drag->setDropAction(Qt::CopyAction);
+            drag->accept();
+            return true;
+        }
+        break;
+    }
+    case QEvent::Drop: {
+        auto *drop = static_cast<QDropEvent *>(event);
+        const QUrl url = dropUrl(drop->mimeData());
+        if (!url.isEmpty() && dropAcceptor_(url)) {
+            drop->setDropAction(Qt::CopyAction);
+            drop->accept();
+            emit linkDropped(url);
+            return true;
+        }
+        break;
+    }
+    default: break;
+    }
+    return QWebEngineView::eventFilter(watched, event);
+}
 
 void WebView::contextMenuEvent(QContextMenuEvent *event)
 {

@@ -101,6 +101,9 @@ public:
     void closeSplit();
     void toggleSplit();
     bool isSplit() const { return pane_ != nullptr; }
+    void swapSplitPanes();
+    void toggleSplitOrientation();
+    void resetSplitRatio();
 
 signals:
     void titleChanged(const QString &title);
@@ -131,6 +134,10 @@ private:
     QSplitter *splitter_{};
     QSplitter *contentSplitter_{};
     SplitPane *pane_{};
+    QUrl mainHovered_;
+    QUrl paneHovered_;
+    void clampSplitRatio();
+    void rebalanceSplit(double ratio);
     QUrl deferredUrl_;
     QUrl readerOrigin_;
     bool pinned_{false};

@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QSignalSpy>
+#include <QSplitter>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -355,6 +356,19 @@ private slots:
         tab.openSplit(base("/a"));  // a second call reuses the pane
         QCOMPARE(states.size(), 1);
         QVERIFY(QTest::qWaitFor([&] { return pane->view()->title() == "Left"; }, 10000));
+
+        // поміняти панелі, повернути, обмеження пропорцій
+        tab.swapSplitPanes();
+        QVERIFY(pane->view()->mapTo(&tab, QPoint(0, 0)).x() < tab.view()->mapTo(&tab, QPoint(0, 0)).x());
+        tab.swapSplitPanes();
+        tab.toggleSplitOrientation();
+        QVERIFY(pane->view()->mapTo(&tab, QPoint(0, 0)).y() > tab.view()->mapTo(&tab, QPoint(0, 0)).y());
+        tab.toggleSplitOrientation();
+        auto *content = pane->parentWidget() ? qobject_cast<QSplitter *>(pane->parentWidget()) : nullptr;
+        QVERIFY(content);
+        content->setSizes({50, 950});
+        emit content->splitterMoved(50, 1);
+        QVERIFY(content->sizes().first() >= content->width() * 0.19);
 
         tab.closeSplit();
         QVERIFY(!tab.isSplit());

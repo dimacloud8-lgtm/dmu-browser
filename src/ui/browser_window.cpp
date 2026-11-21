@@ -532,6 +532,9 @@ void BrowserWindow::setupActions()
     add(createAction("Завантаження…", QKeySequence(Qt::CTRL | Qt::Key_J),
                      [this] { showDownloads(); }));
     add(createAction("Розділений екран", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_2), [this] { toggleSplitScreen(); }));
+    add(createAction("Розділений екран: поміняти панелі", {}, [this] { if (currentTab()) currentTab()->swapSplitPanes(); }));
+    add(createAction("Розділений екран: горизонтально/вертикально", {}, [this] { if (currentTab()) currentTab()->toggleSplitOrientation(); }));
+    add(createAction("Розділений екран: рівні частини", {}, [this] { if (currentTab()) currentTab()->resetSplitRatio(); }));
     add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
     add(createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
     add(createAction("Озвучити сторінку", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U), [this] { speechPanel_->toggle(currentTab()); }));

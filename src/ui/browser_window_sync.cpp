@@ -2,6 +2,7 @@
 
 #include "browser_tab.h"
 #include "cloud_sync_dialog.h"
+#include "tab_widget.h"
 #include "data/url_record_store.h"
 #include "sync/sync_service.h"
 
