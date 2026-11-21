@@ -54,6 +54,16 @@ class UrlRecordList(private val capacity: Int, initial: List<UrlRecord> = emptyL
 
     fun clear() { records = emptyList() }
 
+    /**
+     * Доповнює список результатом синхронізації: записи з [live] замінюють локальні за URL, адреси з [removed] видаляються,
+     * а локальні записи, що з'явилися під час синхронізації, лишаються.
+     */
+    fun applySync(live: List<UrlRecord>, removed: Set<String>) {
+        val liveUrls = live.mapTo(HashSet()) { it.url }
+        val kept = records.filter { it.url !in liveUrls && it.url !in removed }
+        records = (live + kept).sortedByDescending { it.timeMillis }.take(capacity)
+    }
+
     fun toJson(): String = Json.stringify(records.map {
         linkedMapOf("url" to it.url, "title" to it.title, "time" to it.timeMillis)
     })

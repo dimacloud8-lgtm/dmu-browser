@@ -1,5 +1,7 @@
 #include "url_record_store.h"
 
+#include <algorithm>
+
 #include <QSet>
 
 #include "core/json_io.h"
@@ -133,6 +135,22 @@ void UrlRecordStore::clear()
 {
     if (records_.isEmpty()) return;
     records_.clear();
+    scheduleSave();
+    emit changed();
+}
+
+void UrlRecordStore::applySync(const QList<UrlRecord> &live, const QSet<QString> &removed)
+{
+    QSet<QString> liveUrls;
+    for (const UrlRecord &r : live) liveUrls.insert(r.url.toString(QUrl::FullyEncoded));
+    QList<UrlRecord> merged = live;
+    for (const UrlRecord &r : std::as_const(records_)) {
+        const QString key = r.url.toString(QUrl::FullyEncoded);
+        if (!liveUrls.contains(key) && !removed.contains(key)) merged.append(r);
+    }
+    std::stable_sort(merged.begin(), merged.end(), [](const UrlRecord &a, const UrlRecord &b) { return a.time > b.time; });
+    while (merged.size() > capacity_) merged.removeLast();
+    records_ = merged;
     scheduleSave();
     emit changed();
 }

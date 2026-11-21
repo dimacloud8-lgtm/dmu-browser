@@ -984,6 +984,58 @@ private slots:
         QCOMPARE(bad.downloadLimitKbps, 100000);
     }
 
+    void aiSettingsDefaultsRoundTripAndValidation()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        const Settings defaults;
+        QCOMPARE(defaults.aiModel, QString("claude-haiku-5-5"));
+        QVERIFY(!defaults.aiConsent);
+
+        Settings s;
+        s.aiModel = "claude-sonnet-5-5";
+        s.aiConsent = true;
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QCOMPARE(loaded.aiModel, QString("claude-sonnet-5-5"));
+        QVERIFY(loaded.aiConsent);
+
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("aiModel", "bad model\"; drop");
+        raw.sync();
+        QCOMPARE(loadSettings(path).aiModel, QString("claude-haiku-5-5"));
+    }
+
+    void speechSettingsDefaultsRoundTripAndClamping()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        const Settings defaults;
+        QCOMPARE(defaults.speechRate, 100);
+        QCOMPARE(defaults.speechPitch, 100);
+        QVERIFY(defaults.speechVoice.isEmpty());
+
+        Settings s;
+        s.speechRate = 175;
+        s.speechPitch = 120;
+        s.speechVoice = "Microsoft Irina";
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QCOMPARE(loaded.speechRate, 175);
+        QCOMPARE(loaded.speechPitch, 120);
+        QCOMPARE(loaded.speechVoice, QString("Microsoft Irina"));
+
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("speechRate", 9999);
+        raw.setValue("speechPitch", -3);
+        raw.setValue("speechVoice", QString(5000, 'v'));
+        raw.sync();
+        const Settings bad = loadSettings(path);
+        QCOMPARE(bad.speechRate, 300);
+        QCOMPARE(bad.speechPitch, 50);
+        QCOMPARE(bad.speechVoice.size(), 200);
+    }
+
     void appearanceSettingsRoundTripAndValidation()
     {
         QTemporaryDir dir;

@@ -47,6 +47,7 @@ class AppContainer(context: Context) {
     val vault = PasswordVault(File(profileDir, "vault.bin"))
     val aiKey = AiKeyStore(File(profileDir, "ai_key.bin"))
     val ai = AiClient()
+    val sync = CloudSyncRepository(context.applicationContext, profileDir, AiKeyStore(File(profileDir, "sync_pass.bin"), "dmu_sync_pass"))
     val downloads = DownloadEngine(
         context.applicationContext, File(profileDir, "downloads.json"), File(profileDir, "downloads"),
         config = { settings.effective.value.downloadConfig() },

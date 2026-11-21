@@ -4,6 +4,7 @@
 #include "core/policy.h"
 #include "core/settings.h"
 #include "tabs/offline_catalog.h"
+#include "sync/sync_service.h"
 #include "tabs/tab_groups.h"
 
 #include <QHash>
@@ -38,6 +39,9 @@ class QWebEngineDownloadRequest;
 namespace dmu {
 
 class BrowserTab;
+class CloudSyncDialog;
+class SpeechPanel;
+class AssistantDialog;
 class DownloadManager;
 class DownloadsDialog;
 class FilterInterceptor;
@@ -93,6 +97,16 @@ private:
     void applyGroupStyle(BrowserTab *tab);
     void addGroupMenu(QMenu *menu, BrowserTab *tab);
     void showWorkspacesMenu();
+
+    // cloud sync (browser_window_sync.cpp)
+    void showSyncDialog();
+    void showAssistant();  // browser_window_assistant.cpp
+    void runSync(bool manual);
+    void runSyncBlocking();
+    void autoSyncIfDue();
+    sync::Options allowedSyncOptions() const;
+    sync::Local collectSyncLocal(const sync::Options &options) const;
+    void finishSync(const sync::SyncService::Result &result, const sync::Options &options, qint64 startedMs, bool manual);
     tabs::Workspace snapshotWorkspace(const QString &id, const QString &name, int color) const;
     void saveWorkspace(const QString &name, int color);
     void switchWorkspace(const QString &id);
@@ -185,6 +199,12 @@ private:
     PermissionPrompter *prompter_{};
     UrlRecordStore *bookmarks_{};
     UrlRecordStore *history_{};
+    std::shared_ptr<sync::SyncService> syncService_;   // null in private / Tor windows
+    QPointer<CloudSyncDialog> syncDialog_;
+    QPointer<AssistantDialog> assistantDialog_;
+    QTimer syncTimer_;
+    QList<QPair<QString, sync::Device>> syncDevices_;
+    bool syncRunning_{false};
     ZoomStore *zoom_{};
     QStringList sessionHttpHosts_;   // HTTP allowed for this session only, never saved
     QStringList httpAskedHosts_;
@@ -200,6 +220,7 @@ private:
     QLabel *torStatusLabel_{};
     QNetworkAccessManager *translateNetwork_{};
     QFrame *translateBar_{};
+    SpeechPanel *speechPanel_{};
     QLabel *translateLabel_{};
     QPushButton *translateAction_{};
     QPushButton *translateNever_{};

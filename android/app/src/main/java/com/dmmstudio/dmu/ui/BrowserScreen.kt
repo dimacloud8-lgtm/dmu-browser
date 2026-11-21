@@ -141,6 +141,7 @@ fun BrowserApp(vm: BrowserViewModel, settings: Settings) {
             Overlay.Gestures -> GesturesScreen(vm)
             Overlay.Downloads -> DownloadsScreen(vm)
             Overlay.Assistant -> AssistantScreen(vm, settings)
+            Overlay.Sync -> SyncScreen(vm)
             else -> BrowserChrome(vm, settings)
         }
     }
@@ -327,6 +328,7 @@ private fun ChromeMenu(vm: BrowserViewModel, tab: TabState, expanded: Boolean, d
         add(item("Панель приватності") { vm.overlay = Overlay.Privacy })
         add(item("QR-код") { vm.openQr() })
         add(item("Робочі простори") { vm.overlay = Overlay.Workspaces })
+        add(item("Хмарна синхронізація") { vm.overlay = Overlay.Sync })
         add(item("Дозволи сайтів") { vm.overlay = Overlay.Permissions })
         add(item("Cookie та дані сайтів") { vm.overlay = Overlay.SiteData })
         add(item("Очистити дані…") { vm.clearDataDialog = true })

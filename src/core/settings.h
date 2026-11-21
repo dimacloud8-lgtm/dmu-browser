@@ -22,6 +22,11 @@ struct Settings {
     int downloadConcurrent{3};     // 1..5 файлів одночасно
     int downloadLimitKbps{0};      // 0 = без обмеження, до 100000 КБ/с
     bool downloadAutoSort{true};   // розкладати файли за типом у Завантаження/DMU/<категорія>
+    int speechRate{100};           // озвучення: швидкість 50..300 %
+    int speechPitch{100};          // висота 50..200 %
+    QString speechVoice;           // назва голосу; порожньо = за замовчуванням
+    QString aiModel{QStringLiteral("claude-haiku-5-5")};  // модель AI-асистента
+    bool aiConsent{false};         // згода на надсилання тексту сторінок до API Anthropic
     bool clearDataOnExit{false};
     bool webglEnabled{true};
     QString translateTarget{QStringLiteral("uk")};  // language pages are translated into

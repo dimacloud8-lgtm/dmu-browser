@@ -128,6 +128,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // ---- observable UI state ----
     val tabs = mutableStateListOf<TabState>()
+    /** Хмарна синхронізація (закладки, історія, вкладки, налаштування). */
+    val sync = SyncController(container, this)
     var selectedId by mutableLongStateOf(-1L)
         private set
     var overlay by mutableStateOf(Overlay.None)
@@ -203,11 +205,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (foreground) {
             stopBackgroundPlayback(pause = false)
             current?.webView?.onResume()
+            sync.autoIfDue()
             return
         }
         lockVault()
         CookieManager.getInstance().flush()
         saveSession()
+        sync.autoIfDue()
         val tab = current ?: return
         val wv = tab.webView ?: return
         when {

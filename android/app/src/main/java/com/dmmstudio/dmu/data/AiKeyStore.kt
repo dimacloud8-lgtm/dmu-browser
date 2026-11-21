@@ -11,8 +11,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** API-ключ користувача: AES-256-GCM, ключ шифрування не експортується з Android Keystore; у файлі лише IV + шифротекст. */
-class AiKeyStore(private val file: File) {
+/** Секрет користувача (API-ключ, парольна фраза синхронізації): AES-256-GCM, ключ шифрування не експортується з Android Keystore; у файлі лише IV + шифротекст. */
+class AiKeyStore(private val file: File, private val alias: String = "dmu_ai_key") {
     @Volatile private var cache: String? = null
 
     @Synchronized
@@ -48,10 +48,10 @@ class AiKeyStore(private val file: File) {
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
@@ -61,7 +61,6 @@ class AiKeyStore(private val file: File) {
     }
 
     private companion object {
-        const val ALIAS = "dmu_ai_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
     }

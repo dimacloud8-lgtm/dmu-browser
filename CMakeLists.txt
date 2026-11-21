@@ -11,8 +11,11 @@ set(CMAKE_AUTORCC ON)
 option(DMU_BUILD_TESTS "Build unit tests" ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets WebEngineWidgets Network)
+# Озвучення сторінок: модуль необов'язковий. Без нього застосунок збирається, а озвучення повідомляє про недоступність.
+find_package(Qt6 6.4 QUIET OPTIONAL_COMPONENTS TextToSpeech)
 
 set(DMU_CORE_SOURCES
+    src/core/assistant.cpp
     src/core/downloads.cpp
     src/core/file_utils.cpp
     src/core/instance_channel.cpp
@@ -20,6 +23,7 @@ set(DMU_CORE_SOURCES
     src/core/launch_options.cpp
     src/core/policy.cpp
     src/core/reader.cpp
+    src/core/speech.cpp
     src/core/translate.cpp
     src/extensions/extension.cpp
     src/extensions/extension_store.cpp
@@ -29,6 +33,7 @@ set(DMU_CORE_SOURCES
     src/data/time_range.cpp
     src/data/url_record_store.cpp
     src/data/zoom_store.cpp
+    src/net/ai_client.cpp
     src/net/cookie_header.cpp
     src/net/download_engine.cpp
     src/net/filter_interceptor.cpp
@@ -44,6 +49,10 @@ set(DMU_CORE_SOURCES
     src/privacy/stats_store.cpp
     src/tabs/tab_groups.cpp
     src/tabs/offline_catalog.cpp
+    src/security/ai_key_store.cpp
+    src/security/dpapi.cpp
+    src/sync/cloud_sync.cpp
+    src/sync/sync_service.cpp
 )
 
 # QR codes: zxing-cpp (Apache-2.0), built from source as a static library.
@@ -65,7 +74,7 @@ target_link_libraries(dmu_core PUBLIC Qt6::Core Qt6::Network Qt6::WebEngineCore)
 # AES-256-GCM for the portable password export: CNG on Windows, OpenSSL elsewhere (CI / tests).
 if(WIN32)
     target_sources(dmu_core PRIVATE src/privacy/aes_gcm_cng.cpp)
-    target_link_libraries(dmu_core PUBLIC bcrypt)
+    target_link_libraries(dmu_core PUBLIC bcrypt Crypt32)
 else()
     find_package(OpenSSL REQUIRED)
     target_sources(dmu_core PRIVATE src/privacy/aes_gcm_openssl.cpp)
@@ -84,16 +93,18 @@ qt_add_executable(DMU
     ${DMU_PLATFORM_SOURCES}
     src/main.cpp
     src/net/download_manager.cpp
-    src/security/dpapi.cpp
     src/security/password_vault.cpp
     src/ui/browser_page.cpp
     src/ui/appearance_dialog.cpp
     src/ui/browser_tab.cpp
     src/ui/permissions_dialog.cpp
     src/ui/privacy_dashboard_dialog.cpp
+    src/ui/browser_window_assistant.cpp
     src/ui/browser_window_workspaces.cpp
     src/ui/qr_codec.cpp
     src/ui/qr_dialog.cpp
+    src/ui/cloud_sync_dialog.cpp
+    src/ui/browser_window_sync.cpp
     src/ui/tab_search_dialog.cpp
     src/ui/cookies_dialog.cpp
     src/ui/page_capture.cpp
@@ -111,8 +122,19 @@ qt_add_executable(DMU
     src/ui/settings_dialog.cpp
     src/ui/tab_widget.h
     src/ui/start_page.cpp
+    src/ui/assistant_dialog.cpp
+    src/ui/speech_panel.cpp
+    src/ui/qt_speech_backend.cpp
 )
 target_link_libraries(DMU PRIVATE dmu_core Qt6::Widgets Qt6::WebEngineWidgets Qt6::Network ZXing::ZXing)
+
+if(TARGET Qt6::TextToSpeech)
+    target_link_libraries(DMU PRIVATE Qt6::TextToSpeech)
+    target_compile_definitions(DMU PRIVATE DMU_HAS_TTS=1)
+    message(STATUS "Озвучення: Qt TextToSpeech знайдено")
+else()
+    message(STATUS "Озвучення: Qt TextToSpeech не знайдено — функція буде вимкнена")
+endif()
 
 if(WIN32)
     target_link_libraries(DMU PRIVATE Crypt32 Shell32)

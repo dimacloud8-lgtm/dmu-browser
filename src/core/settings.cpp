@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include "assistant.h"
 #include "translate.h"
 #include "url_utils.h"
 
@@ -69,6 +70,11 @@ Settings loadSettings(const QString &path)
     s.downloadConcurrent = qBound(1, store.value("downloadConcurrent", defaults.downloadConcurrent).toInt(), 5);
     s.downloadLimitKbps = qBound(0, store.value("downloadLimitKbps", defaults.downloadLimitKbps).toInt(), 100000);
     s.downloadAutoSort = store.value("downloadAutoSort", defaults.downloadAutoSort).toBool();
+    s.speechRate = qBound(50, store.value("speechRate", defaults.speechRate).toInt(), 300);
+    s.speechPitch = qBound(50, store.value("speechPitch", defaults.speechPitch).toInt(), 200);
+    s.speechVoice = store.value("speechVoice", defaults.speechVoice).toString().left(200);
+    s.aiModel = dmu::ai::models::normalize(store.value("aiModel", defaults.aiModel).toString());
+    s.aiConsent = store.value("aiConsent", defaults.aiConsent).toBool();
     s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
     s.webglEnabled = store.value("webglEnabled", defaults.webglEnabled).toBool();
     s.fingerprintProtection = store.value("fingerprintProtection", defaults.fingerprintProtection).toBool();
@@ -135,6 +141,11 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("downloadConcurrent", qBound(1, s.downloadConcurrent, 5));
     store.setValue("downloadLimitKbps", qBound(0, s.downloadLimitKbps, 100000));
     store.setValue("downloadAutoSort", s.downloadAutoSort);
+    store.setValue("speechRate", qBound(50, s.speechRate, 300));
+    store.setValue("speechPitch", qBound(50, s.speechPitch, 200));
+    store.setValue("speechVoice", s.speechVoice.left(200));
+    store.setValue("aiModel", dmu::ai::models::normalize(s.aiModel));
+    store.setValue("aiConsent", s.aiConsent);
     store.setValue("clearDataOnExit", s.clearDataOnExit);
     store.setValue("translateTarget", s.translateTarget);
     store.setValue("translateOffer", s.translateOffer);

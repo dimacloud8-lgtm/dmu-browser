@@ -33,6 +33,7 @@
 #include "library_dialog.h"
 #include "permission_prompter.h"
 #include "settings_dialog.h"
+#include "speech_panel.h"
 #include "start_page.h"
 #include "tab_widget.h"
 
@@ -145,9 +146,19 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         box->setSpacing(0);
         setupTranslateBar(central);
         box->addWidget(translateBar_);
+        speechPanel_ = new SpeechPanel(central);
+        box->addWidget(speechPanel_);
         box->addWidget(tabs_, 1);
         setCentralWidget(central);
     }
+    speechPanel_->setSettings(settings_.speechRate, settings_.speechPitch, settings_.speechVoice);
+    connect(speechPanel_, &SpeechPanel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 6000); });
+    connect(speechPanel_, &SpeechPanel::settingsChanged, this, [this](int rate, int pitch, const QString &voice) {
+        userSettings_.speechRate = settings_.speechRate = rate;
+        userSettings_.speechPitch = settings_.speechPitch = pitch;
+        userSettings_.speechVoice = settings_.speechVoice = voice;
+        if (!options_.isEphemeral()) saveSettings(dataRoot_ + QStringLiteral("/settings.ini"), userSettings_);
+    });
     prompter_ = new PermissionPrompter(this, this);
     downloads_ = new DownloadManager(this, this);
 
@@ -163,6 +174,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         persistentRoot.isEmpty() ? QString() : persistentRoot + "/bookmarks.json", 2000, this);
     history_ = new UrlRecordStore(
         recordHistory_ ? persistentRoot + "/history.json" : QString(), 50000, this);
+    if (!persistentRoot.isEmpty()) syncService_ = std::make_shared<sync::SyncService>(persistentRoot);
 
     // Extensions are kept out of private and Tor windows (they see page content).
     if (policy_.allowExtensions && !options_.isEphemeral()) {
@@ -196,6 +208,7 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         activateCurrentTab();
         updateWindowTitle();
         refreshTranslateBar();
+        speechPanel_->tabChanged(currentTab());
         if (splitButton_) splitButton_->setChecked(currentTab() && currentTab()->isSplit());
         updateReaderButton();
         scheduleSessionSave();
@@ -234,6 +247,12 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
     connect(&permissionSweepTimer_, &QTimer::timeout, this, &BrowserWindow::sweepPermissions);
     permissionSweepTimer_.start();
     sweepPermissions();
+    if (syncService_) {
+        syncTimer_.setInterval(60 * 1000);
+        connect(&syncTimer_, &QTimer::timeout, this, &BrowserWindow::autoSyncIfDue);
+        syncTimer_.start();
+        QTimer::singleShot(5000, this, &BrowserWindow::autoSyncIfDue);
+    }
     sleepTimer_ = new QTimer(this);
     sleepTimer_->setInterval(30 * 1000);
     connect(sleepTimer_, &QTimer::timeout, this, &BrowserWindow::checkSleepingTabs);
@@ -514,10 +533,13 @@ void BrowserWindow::setupActions()
     add(createAction("Розділений екран", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_2), [this] { toggleSplitScreen(); }));
     add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
     add(createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
+    add(createAction("Озвучити сторінку", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U), [this] { speechPanel_->toggle(currentTab()); }));
+    add(createAction("AI-асистент…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Y), [this] { showAssistant(); }))->setEnabled(!options_.tor);
     add(createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
     add(createAction("Панель приватності…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { showPrivacyDashboard(); }));
     add(createAction("QR-код…", {}, [this] { showQrDialog(); }));
     add(createAction("Робочі простори…", QKeySequence(), [this] { showWorkspacesMenu(); }));
+    add(createAction("Хмарна синхронізація…", QKeySequence(), [this] { showSyncDialog(); }))->setEnabled(syncService_ != nullptr);
     add(createAction("Зберегти офлайн", {}, tab([this](BrowserTab *t) { saveOffline(t, false); })));
     add(createAction("Офлайн-сторінки…", {}, [this] { showOfflineMenu(); }));
     add(createAction("Дозволи сайтів…", {}, [this] { openPermissions(); }));
@@ -1684,6 +1706,12 @@ void BrowserWindow::closeEvent(QCloseEvent *event)
             profile_->clearHttpCache();
             profile_->cookieStore()->deleteAllCookies();
             history_->clear();
+        }
+        syncTimer_.stop();
+        if (syncService_) {
+            const sync::Config syncConfig = syncService_->config();
+            // Не синхронізуємо при виході, якщо вмикнено очищення даних: історія з хмари повернулася б назад.
+            if (!settings_.clearDataOnExit && syncConfig.enabled && syncConfig.autoSync && syncService_->hasPassphrase()) runSyncBlocking();
         }
         bookmarks_->flush();
         history_->flush();

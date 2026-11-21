@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QList>
+#include <QSet>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -42,6 +43,9 @@ public:
     qsizetype removeUrls(const QList<QUrl> &urls);
     void clear();
     void flush();
+    // Результат синхронізації: записи з `live` замінюють локальні за URL, адреси з `removed` видаляються,
+    // локальні записи, що з'явилися під час синхронізації, зберігаються.
+    void applySync(const QList<UrlRecord> &live, const QSet<QString> &removed);
 
 signals:
     void changed();
