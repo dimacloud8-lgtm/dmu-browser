@@ -211,6 +211,48 @@ private slots:
         QCOMPARE(a2.stats.bookmarksRemoved, 1);
     }
 
+    void clearedHistoryPropagatesAndKeepsNewerEntries()
+    {
+        const Options opts{false, true, false, false};
+        const State a = State::create(), b = State::create();
+        const auto old = rec("https://old.com/", 100);
+        const Outcome a1 = syncOnce(local({}, {old}), std::nullopt, a, opts, Now, "A");
+        const Outcome b1 = syncOnce(local({}, {old}), a1.toWrite, b, opts, Now + 1, "B");
+        QCOMPARE(b1.historyClearedBefore, qint64(0));
+        State cleared = b1.state;
+        cleared.historyClearedMs = Now + 10;  // B очистила історію
+        const Outcome b2 = syncOnce(local(), b1.toWrite, cleared, opts, Now + 11, "B");
+        QCOMPARE(b2.toWrite.historyClearedMs, Now + 10);
+        QVERIFY(b2.toWrite.history.isEmpty());
+        const auto fresh = rec("https://fresh.com/", Now + 20);
+        const Outcome a2 = syncOnce(local({}, {old, fresh}), b2.toWrite, a1.state, opts, Now + 21, "A");
+        QCOMPARE(a2.historyClearedBefore, Now + 10);
+        QCOMPARE(a2.historyLive.size(), 1);
+        QCOMPARE(a2.historyLive.first().url, QStringLiteral("https://fresh.com/"));
+        const Outcome a3 = syncOnce(local({}, {fresh}), a2.toWrite, a2.state, opts, Now + 22, "A");
+        QCOMPARE(a3.historyClearedBefore, qint64(0));  // вдруге мітка не застосовується
+
+        // JSON: мітка переживає запис/читання, застарілі записи відкидаються; формат спільний з Android
+        const auto parsed = Snapshot::fromJson(QByteArrayLiteral("{\"format\":\"dmu-sync-data\",\"v\":1,\"history\":[{\"url\":\"https://a.com/\",\"title\":\"\",\"time\":50},{\"url\":\"https://b.com/\",\"title\":\"\",\"time\":500}],\"historyCleared\":100}"));
+        QVERIFY(parsed);
+        QCOMPARE(parsed->historyClearedMs, qint64(100));
+        QCOMPARE(parsed->history.size(), 1);
+        QCOMPARE(Snapshot::fromJson(parsed->toJson())->historyClearedMs, qint64(100));
+        QCOMPARE(Snapshot::fromJson(Snapshot().toJson())->historyClearedMs, qint64(0));
+        State st = State::create();
+        st.historyClearedMs = 77;
+        QCOMPARE(State::fromJson(st.toJson()).historyClearedMs, qint64(77));
+
+        // вимкнена історія не приймає й не відправляє мітку
+        State off = State::create();
+        off.historyClearedMs = Now;
+        Snapshot remote;
+        remote.historyClearedMs = Now + 5;
+        const Outcome o = syncOnce(local(), remote, off, Options{true, false, false, false}, Now + 6, "A");
+        QCOMPARE(o.state.historyClearedMs, Now);
+        QCOMPARE(o.historyClearedBefore, qint64(0));
+    }
+
     void disabledCategoriesNeitherSendNorReceive()
     {
         Snapshot remote;

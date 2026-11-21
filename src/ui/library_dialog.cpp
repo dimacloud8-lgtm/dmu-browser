@@ -260,6 +260,7 @@ void HistoryPanel::deleteByPeriod()
         if (answer != QMessageBox::Yes) return;
     }
     store_->removeBetween(range);
+    if (range.isUnbounded()) emit everythingCleared();
 }
 
 LibraryDialog::LibraryDialog(UrlRecordStore *bookmarks, UrlRecordStore *history,
@@ -280,6 +281,7 @@ LibraryDialog::LibraryDialog(UrlRecordStore *bookmarks, UrlRecordStore *history,
 
     connect(bookmarkPanel, &RecordPanel::openRequested, this, &LibraryDialog::openRequested);
     connect(historyPanel, &HistoryPanel::openRequested, this, &LibraryDialog::openRequested);
+    connect(historyPanel, &HistoryPanel::everythingCleared, this, &LibraryDialog::historyCleared);
 }
 
 } // namespace dmu

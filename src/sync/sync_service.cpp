@@ -1,5 +1,7 @@
 #include "sync_service.h"
 
+#include <algorithm>
+
 #include "security/dpapi.h"
 
 #include <QDir>
@@ -81,6 +83,14 @@ State SyncService::loadState()
 }
 
 void SyncService::commitState(const State &state) { writeAtomic(statePath_, state.toJson()); }
+
+void SyncService::markHistoryCleared(qint64 nowMs)
+{
+    if (!config().enabled) return;
+    State state = loadState();
+    state.historyClearedMs = std::max(state.historyClearedMs, nowMs);
+    commitState(state);
+}
 
 void SyncService::reset()
 {

@@ -1413,6 +1413,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearHistory() {
         container.history.clear()
+        sync.historyCleared()
         toast("Історію очищено")
     }
 
@@ -1647,7 +1648,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearBrowsingData(history: Boolean, historySinceMs: Long, cookies: Boolean, cache: Boolean, siteData: Boolean, permissions: Boolean) {
         if (history) {
-            if (historySinceMs <= 0L) container.history.clear()
+            if (historySinceMs <= 0L) { container.history.clear(); sync.historyCleared() }
             else {
                 val now = System.currentTimeMillis()
                 container.history.mutate { it.removeBetween(now - historySinceMs, now) }

@@ -131,6 +131,10 @@ void BrowserWindow::finishSync(const sync::SyncService::Result &result, const sy
     }
     const sync::Outcome &outcome = std::get<sync::Outcome>(result);
     if (outcome.applyBookmarks) bookmarks_->applySync(fromRecords(outcome.bookmarksLive), outcome.bookmarksRemoved);
+    if (outcome.historyClearedBefore > 0) {
+        // очищено на іншому пристрої: старіші локальні записи видаляються (межа не включно, тому +1 мс)
+        history_->removeBetween({QDateTime(), QDateTime::fromMSecsSinceEpoch(outcome.historyClearedBefore + 1)});
+    }
     if (outcome.applyHistory) history_->applySync(fromRecords(outcome.historyLive), {});
     if (outcome.settings) {
         // Накладаємо лише синхронізовані ключі на актуальні налаштування (вони могли змінитися під час обміну).
@@ -143,7 +147,10 @@ void BrowserWindow::finishSync(const sync::SyncService::Result &result, const sy
     bookmarks_->flush();
     history_->flush();
     // Стан зберігається лише після застосування, щоб збій не перетворив отримані закладки на «видалені».
-    syncService_->commitState(outcome.state);
+    sync::State committed = outcome.state;
+    // користувач міг очистити історію під час обміну: його мітку не губимо
+    committed.historyClearedMs = std::max(committed.historyClearedMs, syncService_->loadState().historyClearedMs);
+    syncService_->commitState(committed);
     syncDevices_ = sync::otherDevices(outcome.toWrite, outcome.state.deviceId);
     if (syncDialog_) syncDialog_->showDevices(syncDevices_);
 

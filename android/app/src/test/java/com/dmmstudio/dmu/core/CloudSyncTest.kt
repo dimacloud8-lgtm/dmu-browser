@@ -223,6 +223,47 @@ class CloudSyncTest {
     }
 
     @Test
+    fun clearedHistoryPropagatesAndKeepsNewerEntries() {
+        val a = SyncState.create()
+        val b = SyncState.create()
+        val opts = SyncOptions(bookmarks = false, tabs = false, settings = false)
+        val old = rec("https://old.com/", 100)
+        val a1 = CloudSyncEngine.sync(local(history = listOf(old)), null, a, opts, now, "A")
+        val b1 = CloudSyncEngine.sync(local(history = listOf(old)), a1.toWrite, b, opts, now + 1, "B")
+        assertEquals(0L, b1.historyClearedBefore)
+        // B очищає історію (мітка в стані) і синхронізується: хмара більше не має старого запису.
+        val cleared = b1.state.copy(historyClearedMillis = now + 10)
+        val b2 = CloudSyncEngine.sync(local(), b1.toWrite, cleared, opts, now + 11, "B")
+        assertEquals(now + 10, b2.toWrite.historyClearedMillis)
+        assertTrue(b2.toWrite.history.isEmpty())
+        // A отримує мітку: старе слід видалити локально, новіший запис лишається.
+        val fresh = rec("https://fresh.com/", now + 20)
+        val a2 = CloudSyncEngine.sync(local(history = listOf(old, fresh)), b2.toWrite, a1.state, opts, now + 21, "A")
+        assertEquals(now + 10, a2.historyClearedBefore)
+        assertEquals(listOf("https://fresh.com/"), a2.historyLive!!.map { it.url })
+        assertEquals(now + 10, a2.state.historyClearedMillis)
+        // Повторна синхронізація мітку вдруге не застосовує; злиття комутативне.
+        val a3 = CloudSyncEngine.sync(local(history = listOf(fresh)), a2.toWrite, a2.state, opts, now + 22, "A")
+        assertEquals(0L, a3.historyClearedBefore)
+        val x = SyncSnapshot(history = listOf(SyncHistoryItem("https://old.com/", "", 100)))
+        val y = SyncSnapshot(historyClearedMillis = 200)
+        assertEquals(SyncMerge.merge(x, y, now).history.size, SyncMerge.merge(y, x, now).history.size)
+        assertEquals(0, SyncMerge.merge(x, y, now).history.size)
+    }
+
+    @Test
+    fun clearedMarkerSurvivesJsonAndDisabledHistoryIgnoresIt() {
+        val snap = SyncSnapshot(historyClearedMillis = 12345)
+        assertEquals(12345L, SyncSnapshot.fromJson(snap.toJson())!!.historyClearedMillis)
+        assertEquals(0L, SyncSnapshot.fromJson(SyncSnapshot().toJson())!!.historyClearedMillis)
+        assertEquals(77L, SyncState.fromJson(SyncState.create().copy(historyClearedMillis = 77).toJson()).historyClearedMillis)
+        val s = SyncState.create().copy(historyClearedMillis = now)
+        val off = CloudSyncEngine.sync(local(), SyncSnapshot(historyClearedMillis = now + 5), s, SyncOptions(history = false), now + 6, "A")
+        assertEquals(now, off.state.historyClearedMillis)
+        assertEquals(0L, off.historyClearedBefore)
+    }
+
+    @Test
     fun localEditAfterSyncIsNotLostWhenRemoteUnchanged() {
         val s = SyncState.create()
         val opts = SyncOptions(history = false, tabs = false, settings = false)

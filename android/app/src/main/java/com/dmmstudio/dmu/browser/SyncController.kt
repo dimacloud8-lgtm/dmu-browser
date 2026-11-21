@@ -96,6 +96,9 @@ class SyncController(private val container: AppContainer, private val vm: Browse
         syncNow(manual = false)
     }
 
+    /** Повне очищення історії на цьому пристрої: мітка потрапить в хмару при наступній синхронізації. */
+    fun historyCleared() = repo.markHistoryCleared(System.currentTimeMillis())
+
     fun syncNow(manual: Boolean = true) {
         if (running) return
         if (!ready) {
@@ -139,6 +142,7 @@ class SyncController(private val container: AppContainer, private val vm: Browse
     private fun apply(result: CloudSyncRepository.Result.Ok, now: Long, options: SyncOptions) {
         val outcome = result.outcome
         outcome.bookmarksLive?.let { live -> container.bookmarks.mutate { it.applySync(live, outcome.bookmarksRemoved) } }
+        if (outcome.historyClearedBefore > 0) container.history.mutate { it.removeBetween(0L, outcome.historyClearedBefore) }
         outcome.historyLive?.let { live -> container.history.mutate { it.applySync(live, emptySet()) } }
         outcome.settings?.let { merged ->
             val values = SyncSettings.extract(merged)

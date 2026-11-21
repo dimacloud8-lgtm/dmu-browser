@@ -34,6 +34,8 @@ class SyncSnapshot(
     val history: List<SyncHistoryItem> = emptyList(),
     val devices: Map<String, SyncDevice> = emptyMap(),
     val settings: SyncSettingsBlock? = null,
+    /** Історію очищено до цього моменту (мс): записи не пізніші за мітку на всіх пристроях видаляються. 0 — не очищали. */
+    val historyClearedMillis: Long = 0L,
 ) {
     fun toJson(): String = Json.stringify(
         linkedMapOf(
@@ -46,6 +48,7 @@ class SyncSnapshot(
                 linkedMapOf("name" to d.name, "time" to d.timeMillis, "tabs" to d.tabs.map { linkedMapOf("url" to it.url, "title" to it.title) })
             },
             "settings" to settings?.let { linkedMapOf("time" to it.timeMillis, "values" to it.values) },
+            "historyCleared" to historyClearedMillis.takeIf { it > 0 },
         )
     )
 
@@ -96,7 +99,8 @@ class SyncSnapshot(
                 val values = o["values"].asObject()?.filterKeys { it in SyncSettings.KEYS } ?: return@let null
                 SyncSettingsBlock(o["time"].asLong(), values)
             }
-            return SyncSnapshot(bookmarks, history, devices, settings)
+            val cleared = root["historyCleared"].asLong().coerceAtLeast(0L)
+            return SyncSnapshot(bookmarks, history.filter { it.timeMillis > cleared }, devices, settings, cleared)
         }
     }
 }
@@ -119,8 +123,9 @@ object SyncMerge {
             .sortedWith(compareByDescending<SyncBookmark> { it.timeMillis }.thenBy { it.url })
             .take(SyncSnapshot.MAX_BOOKMARKS)
 
+        val cleared = maxOf(a.historyClearedMillis, b.historyClearedMillis)
         val history = LinkedHashMap<String, SyncHistoryItem>()
-        for (x in a.history + b.history) {
+        for (x in (a.history + b.history).filter { it.timeMillis > cleared }) {
             val old = history[x.url]
             if (old == null || x.timeMillis > old.timeMillis) {
                 history[x.url] = if (x.title.isBlank() && old != null) SyncHistoryItem(x.url, old.title, x.timeMillis) else x
@@ -140,7 +145,7 @@ object SyncMerge {
             .take(SyncSnapshot.MAX_DEVICES)
             .associate { it.key to it.value }
 
-        return SyncSnapshot(alive + tombstones, historyList, freshDevices, newerSettings(a.settings, b.settings))
+        return SyncSnapshot(alive + tombstones, historyList, freshDevices, newerSettings(a.settings, b.settings), cleared)
     }
 
     private fun deviceKey(d: SyncDevice): String = d.name + "|" + d.tabs.joinToString(",") { it.url }
@@ -234,17 +239,20 @@ class SyncState(
     val settingsHash: String = "",
     val settingsTime: Long = 0L,
     val lastSyncMillis: Long = 0L,
+    val historyClearedMillis: Long = 0L,
 ) {
     fun copy(
         syncedBookmarks: Set<String> = this.syncedBookmarks, tombstones: List<SyncBookmark> = this.tombstones,
         settingsHash: String = this.settingsHash, settingsTime: Long = this.settingsTime, lastSyncMillis: Long = this.lastSyncMillis,
-    ) = SyncState(deviceId, syncedBookmarks, tombstones, settingsHash, settingsTime, lastSyncMillis)
+        historyClearedMillis: Long = this.historyClearedMillis,
+    ) = SyncState(deviceId, syncedBookmarks, tombstones, settingsHash, settingsTime, lastSyncMillis, historyClearedMillis)
 
     fun toJson(): String = Json.stringify(
         linkedMapOf(
             "deviceId" to deviceId, "synced" to syncedBookmarks.toList(),
             "tombstones" to tombstones.map { linkedMapOf("url" to it.url, "time" to it.timeMillis) },
             "settingsHash" to settingsHash, "settingsTime" to settingsTime, "last" to lastSyncMillis,
+            "historyCleared" to historyClearedMillis,
         )
     )
 
@@ -264,6 +272,7 @@ class SyncState(
                     SyncBookmark(url, "", e["time"].asLong(), deleted = true)
                 },
                 o["settingsHash"].asString(), o["settingsTime"].asLong(), o["last"].asLong(),
+                o["historyCleared"].asLong().coerceAtLeast(0L),
             )
         }
     }
@@ -280,6 +289,8 @@ class SyncOutcome(
     val bookmarksLive: List<UrlRecord>?,
     val bookmarksRemoved: Set<String>,
     val historyLive: List<UrlRecord>?,
+    /** > 0: локальні записи історії не пізніші за цей момент слід видалити (очищено на іншому пристрої). */
+    val historyClearedBefore: Long,
     val settings: Settings?,
     val state: SyncState,
     val stats: SyncStats,
@@ -314,7 +325,7 @@ object CloudSyncEngine {
         }
         val localSettings = if (options.settings) SyncSettingsBlock(localTime, localValues) else null
 
-        val merged = SyncMerge.merge(SyncSnapshot(localBookmarks, localHistory, devices, localSettings), remoteSnap, nowMillis)
+        val merged = SyncMerge.merge(SyncSnapshot(localBookmarks, localHistory, devices, localSettings, if (options.history) state.historyClearedMillis else 0L), remoteSnap, nowMillis)
 
         val mergedLive = merged.bookmarks.filter { !it.deleted }
         val mergedDead = merged.bookmarks.filter { it.deleted }
@@ -342,6 +353,7 @@ object CloudSyncEngine {
             tombstones = if (options.bookmarks) mergedDead else state.tombstones,
             settingsHash = if (options.settings) newHash else state.settingsHash,
             settingsTime = if (options.settings) newTime else state.settingsTime,
+            historyClearedMillis = if (options.history) merged.historyClearedMillis else state.historyClearedMillis,
             lastSyncMillis = nowMillis,
         )
         return SyncOutcome(
@@ -349,6 +361,7 @@ object CloudSyncEngine {
             bookmarksLive = if (options.bookmarks) mergedLive.map { UrlRecord(it.url, it.title, it.timeMillis) } else null,
             bookmarksRemoved = removed,
             historyLive = if (options.history) merged.history.map { UrlRecord(it.url, it.title, it.timeMillis) } else null,
+            historyClearedBefore = if (options.history && merged.historyClearedMillis > state.historyClearedMillis) merged.historyClearedMillis else 0L,
             settings = appliedSettings,
             state = newState,
             stats = SyncStats(added, removed.size, historyAdded, appliedSettings != null),

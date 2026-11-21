@@ -1197,6 +1197,9 @@ void BrowserWindow::toggleBookmark()
 void BrowserWindow::showLibrary(int tabIndex)
 {
     LibraryDialog dialog(bookmarks_, history_, tabIndex, this);
+    connect(&dialog, &LibraryDialog::historyCleared, this, [this] {
+        if (syncService_) syncService_->markHistoryCleared(QDateTime::currentMSecsSinceEpoch());
+    });
     connect(&dialog, &LibraryDialog::openRequested, this, [this, &dialog](const QUrl &url) {
         openTab(url);
         dialog.accept();
@@ -1519,6 +1522,7 @@ void BrowserWindow::clearBrowsingData()
     profile_->clearHttpCache();
     profile_->cookieStore()->deleteAllCookies();
     history_->clear();
+    if (syncService_) syncService_->markHistoryCleared(QDateTime::currentMSecsSinceEpoch());
     statusBar()->showMessage(QStringLiteral("Дані перегляду очищено."), StatusTimeoutMs);
 }
 

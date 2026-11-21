@@ -45,6 +45,7 @@ public:
 
 signals:
     void openRequested(const QUrl &url);
+    void everythingCleared();  // видалено всю історію (період «усе»)
 
 private:
     void refresh();
@@ -67,6 +68,7 @@ public:
 
 signals:
     void openRequested(const QUrl &url);
+    void historyCleared();  // вся історія видалена: потрібно для Cloud Sync
 };
 
 } // namespace dmu

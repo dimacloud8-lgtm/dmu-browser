@@ -30,6 +30,8 @@ public:
     bool setPassphrase(const QString &passphrase);
     State loadState();
     void commitState(const State &state);
+    // Користувач очистив історію: мітка потрапить у хмару при наступній синхронізації (лише коли синхронізацію ввімкнено).
+    void markHistoryCleared(qint64 nowMs);
     // Забуває фразу й стан; файл у папці не змінює.
     void reset();
 

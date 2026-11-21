@@ -112,6 +112,7 @@ QByteArray Snapshot::toJson() const
                      {"devices", deviceObject}};
     if (settings) root.insert("settings", QJsonObject{{"time", static_cast<double>(settings->time)}, {"values", settings->values}});
     else root.insert("settings", QJsonValue::Null);
+    if (historyClearedMs > 0) root.insert("historyCleared", static_cast<double>(historyClearedMs));
     return compact(root);
 }
 
@@ -137,6 +138,9 @@ std::optional<Snapshot> Snapshot::fromJson(const QByteArray &json)
         snapshot.history.append({url, o.value("title").toString().left(MaxTitle), num(o.value("time"))});
         if (snapshot.history.size() >= MaxHistory) break;
     }
+    snapshot.historyClearedMs = std::max<qint64>(0, num(root.value("historyCleared")));
+    snapshot.history.erase(std::remove_if(snapshot.history.begin(), snapshot.history.end(),
+        [&](const HistoryItem &h) { return h.time <= snapshot.historyClearedMs; }), snapshot.history.end());
     const QJsonObject devices = root.value("devices").toObject();
     for (auto it = devices.constBegin(); it != devices.constEnd(); ++it) {
         if (!isValidDeviceId(it.key()) || !it.value().isObject() || snapshot.devices.size() >= MaxDevices) continue;
@@ -187,9 +191,11 @@ Snapshot merge(const Snapshot &a, const Snapshot &b, qint64 nowMs)
     alive = alive.mid(0, MaxBookmarks);
     dead = dead.mid(0, MaxBookmarks);
 
+    const qint64 cleared = std::max(a.historyClearedMs, b.historyClearedMs);
     QHash<QString, HistoryItem> history;
     for (const QList<HistoryItem> *list : {&a.history, &b.history}) {
         for (const HistoryItem &x : *list) {
+            if (x.time <= cleared) continue;
             const auto old = history.constFind(x.url);
             if (old == history.constEnd() || x.time > old->time) {
                 history.insert(x.url, (x.title.isEmpty() && old != history.constEnd()) ? HistoryItem{x.url, old->title, x.time} : x);
@@ -219,6 +225,7 @@ Snapshot merge(const Snapshot &a, const Snapshot &b, qint64 nowMs)
     Snapshot result;
     result.bookmarks = alive + dead;
     result.history = historyList;
+    result.historyClearedMs = cleared;
     for (int i = 0; i < fresh.size() && i < MaxDevices; ++i) result.devices.insert(fresh[i].first, fresh[i].second);
     result.settings = newerSettings(a.settings, b.settings);
     return result;
@@ -354,7 +361,7 @@ QByteArray State::toJson() const
     for (const Bookmark &b : tombstones) dead.append(QJsonObject{{"url", b.url}, {"time", static_cast<double>(b.time)}});
     return compact(QJsonObject{{"deviceId", deviceId}, {"synced", synced}, {"tombstones", dead},
                                {"settingsHash", settingsHash}, {"settingsTime", static_cast<double>(settingsTime)},
-                               {"last", static_cast<double>(lastSyncMs)}});
+                               {"last", static_cast<double>(lastSyncMs)}, {"historyCleared", static_cast<double>(historyClearedMs)}});
 }
 
 State State::fromJson(const QByteArray &json)
@@ -373,6 +380,7 @@ State State::fromJson(const QByteArray &json)
     s.settingsHash = o.value("settingsHash").toString();
     s.settingsTime = num(o.value("settingsTime"));
     s.lastSyncMs = num(o.value("last"));
+    s.historyClearedMs = std::max<qint64>(0, num(o.value("historyCleared")));
     return s;
 }
 
@@ -402,6 +410,7 @@ Outcome syncOnce(const Local &local, const std::optional<Snapshot> &remote, cons
             const QString url = cleanUrl(r.url);
             if (!url.isEmpty()) mine.history.append({url, r.title.left(MaxTitle), r.time});
         }
+        mine.historyClearedMs = state.historyClearedMs;
     }
     if (options.tabs) {
         Device device{deviceName.left(40), nowMs, {}};
@@ -452,6 +461,7 @@ Outcome syncOnce(const Local &local, const std::optional<Snapshot> &remote, cons
     }
     if (options.history) {
         out.applyHistory = true;
+        if (out.toWrite.historyClearedMs > state.historyClearedMs) out.historyClearedBefore = out.toWrite.historyClearedMs;
         for (const HistoryItem &h : out.toWrite.history) {
             out.historyLive.append({h.url, h.title, h.time});
             if (!localHistoryUrls.contains(h.url)) ++out.stats.historyAdded;
@@ -474,6 +484,7 @@ Outcome syncOnce(const Local &local, const std::optional<Snapshot> &remote, cons
     }
 
     out.state = state;
+    if (options.history) out.state.historyClearedMs = out.toWrite.historyClearedMs;
     if (options.bookmarks) {
         out.state.syncedBookmarks = liveSet;
         out.state.tombstones = dead;

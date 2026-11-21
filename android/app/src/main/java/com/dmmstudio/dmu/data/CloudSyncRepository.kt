@@ -53,6 +53,13 @@ class CloudSyncRepository(private val context: Context, dir: File, private val p
         AtomicFile.write(stateFile, state.toJson())
     }
 
+    /** Користувач очистив історію: наступна синхронізація поширить мітку на інші пристрої. */
+    @Synchronized
+    fun markHistoryCleared(nowMillis: Long) {
+        if (!config.enabled) return
+        commitState(loadState().copy(historyClearedMillis = nowMillis))
+    }
+
     /** Вимкнення: забуває фразу й стан (наступне вмикання почнеться з чистого стану й не вважатиме закладки видаленими). */
     @Synchronized
     fun reset() {
