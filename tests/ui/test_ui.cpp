@@ -3,6 +3,7 @@
 #include "ui/library_dialog.h"
 #include "ui/appearance_dialog.h"
 #include "ui/background_editor_dialog.h"
+#include "ui/window_geometry.h"
 #include "data/permission_store.h"
 #include "ui/permissions_dialog.h"
 #include "ui/privacy_dashboard_dialog.h"
@@ -260,6 +261,39 @@ private slots:
         QVERIFY(second != first);  // a changed file is read again
         QVERIFY(QFile::remove(path));
         QVERIFY(theme::backgroundDataUrl(path).isEmpty());  // a missing file is not served from the cache
+    }
+
+    void themeSurvivesPlatformPaletteReset()
+    {
+        Settings dark;
+        dark.themeMode = "dark";
+        theme::apply(dark);
+        const QColor wantedWindow = QApplication::palette().color(QPalette::Window);
+        QApplication::setPalette(QPalette(QColor("#ffffff")));  // what a platform theme change does
+        QCoreApplication::processEvents();
+        QCOMPARE(QApplication::palette().color(QPalette::Window), wantedWindow);
+
+        Settings light;
+        light.themeMode = "light";
+        theme::apply(light);
+        QVERIFY(QApplication::palette().color(QPalette::Window) != wantedWindow);  // an explicit change still wins
+        theme::apply(dark);
+        QCOMPARE(QApplication::palette().color(QPalette::Window), wantedWindow);
+    }
+
+    void initialWindowFitsTheScreen()
+    {
+        const QRect laptop(0, 0, 1280, 680);  // 1920x1080 at 150 % scaling minus the taskbar
+        const QRect r = initialWindowRect(laptop);
+        QVERIFY(laptop.contains(r));
+        QVERIFY(r.width() <= 1152 && r.height() <= 612);
+        QCOMPARE(r.center(), laptop.center());
+        const QRect big(0, 0, 3840, 2100);
+        QCOMPARE(initialWindowRect(big).size(), QSize(1440, 900));  // large screens keep the usual size
+        const QRect tiny(100, 50, 500, 300);  // below the minimum: still inside the screen
+        QVERIFY(tiny.contains(initialWindowRect(tiny)));
+        const QRect secondScreen(1920, 0, 1366, 728);
+        QVERIFY(secondScreen.contains(initialWindowRect(secondScreen)));
     }
 
     void renderBackgroundFollowsCssRules()

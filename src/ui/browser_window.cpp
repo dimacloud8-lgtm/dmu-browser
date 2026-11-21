@@ -1,5 +1,7 @@
 #include "browser_window.h"
 
+#include "window_geometry.h"
+
 #include "core/app_info.h"
 #include "core/json_io.h"
 #include "core/reader.h"
@@ -42,6 +44,8 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QGuiApplication>
+#include <QScreen>
+#include <QSettings>
 #include <QCompleter>
 #include <QIcon>
 #include <QCoreApplication>
@@ -136,7 +140,17 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
 
     setWindowTitle(appName());
     setWindowIcon(QIcon(QStringLiteral(":/icons/dmu.png")));
-    resize(1440, 900);
+    // Size and position of the previous session (persistent windows only); otherwise a size that fits the screen:
+    // a fixed 1440x900 does not fit small laptops or high scaling, and the window edges end up off the screen.
+    const QString geometryFile = dataRoot_ + QStringLiteral("/window.ini");
+    bool restored = false;
+    if (!options_.isEphemeral()) {
+        restored = restoreGeometry(QSettings(geometryFile, QSettings::IniFormat).value(QStringLiteral("geometry")).toByteArray());
+    }
+    if (!restored) {
+        const QScreen *screen = QGuiApplication::primaryScreen();
+        setGeometry(initialWindowRect(screen ? screen->availableGeometry() : QRect(0, 0, 1280, 720)));
+    }
 
     tabs_ = new TabWidget(this);
     {
@@ -1742,6 +1756,10 @@ void BrowserWindow::closeEvent(QCloseEvent *event)
         }
         bookmarks_->flush();
         history_->flush();
+    }
+    if (!options_.isEphemeral()) {
+        QSettings store(dataRoot_ + QStringLiteral("/window.ini"), QSettings::IniFormat);
+        store.setValue(QStringLiteral("geometry"), saveGeometry());
     }
     QMainWindow::closeEvent(event);
 }

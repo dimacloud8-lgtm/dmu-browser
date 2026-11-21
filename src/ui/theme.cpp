@@ -208,6 +208,34 @@ QColor effectiveAccent(const Settings &settings)
     return chosen.isValid() ? chosen : presets().first().color;
 }
 
+namespace {
+// The platform (Windows: a change of the system colour scheme or accent) may replace the application palette
+// behind our back; the theme the user chose must stay. Reacts only when the palette differs from the wanted one.
+class ThemeGuard final : public QObject
+{
+public:
+    Settings settings;
+    bool busy{false};
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == qApp && !busy
+            && (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::ThemeChange)) {
+            const QPalette wanted = buildPalette(effectiveDark(settings.themeMode), effectiveAccent(settings));
+            const QPalette current = QApplication::palette();
+            if (current.color(QPalette::Window) != wanted.color(QPalette::Window)
+                || current.color(QPalette::Highlight) != wanted.color(QPalette::Highlight)
+                || current.color(QPalette::Text) != wanted.color(QPalette::Text)) {
+                busy = true;
+                QApplication::setPalette(wanted);
+                busy = false;
+            }
+        }
+        return false;
+    }
+};
+} // namespace
+
 void apply(const Settings &settings)
 {
     if (!qApp) return;
@@ -227,7 +255,16 @@ void apply(const Settings &settings)
     if (qApp->style()->name().compare(QLatin1String("fusion"), Qt::CaseInsensitive) != 0) {
         if (QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"))) QApplication::setStyle(fusion);
     }
+    static ThemeGuard *guard = [] {
+        auto *g = new ThemeGuard;
+        g->setParent(qApp);
+        qApp->installEventFilter(g);
+        return g;
+    }();
+    guard->settings = settings;
+    guard->busy = true;
     QApplication::setPalette(buildPalette(dark, accent));
+    guard->busy = false;
     qApp->setStyleSheet(QStringLiteral(
         "QProgressBar{border:0;background:transparent}"
         "QProgressBar::chunk{background:%1}").arg(accent.name()));
