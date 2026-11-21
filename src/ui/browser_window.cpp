@@ -338,6 +338,7 @@ void BrowserWindow::applySettings()
     updateCompleter();
     applyExtensions();
     applyShield();
+    applyVideoScript();
 }
 
 // Fingerprint / geolocation shield: runs at document start in every frame (see resources/js/fingerprint.js).
@@ -534,6 +535,7 @@ void BrowserWindow::setupActions()
     add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
     add(createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
     add(createAction("Озвучити сторінку", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U), [this] { speechPanel_->toggle(currentTab()); }));
+    buildVideoMenu(menu);
     add(createAction("AI-асистент…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Y), [this] { showAssistant(); }))->setEnabled(!options_.tor);
     add(createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
     add(createAction("Панель приватності…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { showPrivacyDashboard(); }));

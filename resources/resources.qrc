@@ -3,6 +3,7 @@
         <file alias="fingerprint.js">js/fingerprint.js</file>
         <file alias="tts_collect.js">js/tts_collect.js</file>
         <file alias="ai_collect.js">js/ai_collect.js</file>
+        <file alias="video_player.js">js/video_player.js</file>
     </qresource>
     <qresource prefix="/icons">
         <file alias="dmu.png">icons/dmu.png</file>

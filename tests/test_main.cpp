@@ -1036,6 +1036,34 @@ private slots:
         QCOMPARE(bad.speechVoice.size(), 200);
     }
 
+    void videoSettingsDefaultsRoundTripAndClamping()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        const Settings defaults;
+        QCOMPARE(defaults.videoRate, 100);
+        QVERIFY(!defaults.videoAutoFullscreen);
+        QVERIFY(defaults.videoGestures);
+
+        Settings s;
+        s.videoRate = 175;
+        s.videoAutoFullscreen = true;
+        s.videoGestures = false;
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QCOMPARE(loaded.videoRate, 175);
+        QVERIFY(loaded.videoAutoFullscreen);
+        QVERIFY(!loaded.videoGestures);
+
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("videoRate", 9999);
+        raw.sync();
+        QCOMPARE(loadSettings(path).videoRate, 300);
+        raw.setValue("videoRate", 1);
+        raw.sync();
+        QCOMPARE(loadSettings(path).videoRate, 50);
+    }
+
     void appearanceSettingsRoundTripAndValidation()
     {
         QTemporaryDir dir;

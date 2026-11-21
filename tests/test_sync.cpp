@@ -175,6 +175,10 @@ private slots:
         QCOMPARE(applied.themeMode, QString("dark"));
         QCOMPARE(applied.accentColor, base.accentColor);
         QCOMPARE(applied.downloadParts, 8);
+        const auto video = applySettings(base, QJsonObject{{"videoRate", 9999}, {"videoAutoFullscreen", true}, {"videoGestures", false}});
+        QCOMPARE(video.videoRate, 300);
+        QVERIFY(video.videoAutoFullscreen);
+        QVERIFY(!video.videoGestures);
         QCOMPARE(applied.searchEngine, base.searchEngine);
         QCOMPARE(applied.homepage, base.homepage);
         QCOMPARE(applied.clearDataOnExit, base.clearDataOnExit);

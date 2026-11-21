@@ -249,6 +249,7 @@ QJsonObject extractSettings(const Settings &s)
         {"approximateLocation", s.approximateLocation}, {"permissionAutoRevokeDays", s.permissionAutoRevokeDays},
         {"downloadParts", s.downloadParts}, {"downloadConcurrent", s.downloadConcurrent},
         {"downloadLimitKbps", s.downloadLimitKbps}, {"downloadAutoSort", s.downloadAutoSort},
+        {"videoRate", s.videoRate}, {"videoAutoFullscreen", s.videoAutoFullscreen}, {"videoGestures", s.videoGestures},
     };
 }
 
@@ -272,6 +273,9 @@ Settings applySettings(Settings s, const QJsonObject &values)
     boolean("fingerprintProtection", s.fingerprintProtection);
     boolean("approximateLocation", s.approximateLocation);
     boolean("downloadAutoSort", s.downloadAutoSort);
+    boolean("videoAutoFullscreen", s.videoAutoFullscreen);
+    boolean("videoGestures", s.videoGestures);
+    integer("videoRate", s.videoRate, 50, 300);
     integer("sleepAfterMinutes", s.sleepAfterMinutes, 1, 240);
     integer("backgroundDim", s.backgroundDim, 0, 80);
     integer("permissionAutoRevokeDays", s.permissionAutoRevokeDays, 0, 365);

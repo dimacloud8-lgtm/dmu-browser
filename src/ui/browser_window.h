@@ -98,6 +98,13 @@ private:
     void addGroupMenu(QMenu *menu, BrowserTab *tab);
     void showWorkspacesMenu();
 
+    // Smart Video Player (browser_window_video.cpp)
+    void applyVideoScript();
+    void pushVideoConfig();
+    void setVideoRate(int percent);
+    void toggleVideoPip();
+    void buildVideoMenu(QMenu *parent);
+
     // cloud sync (browser_window_sync.cpp)
     void showSyncDialog();
     void showAssistant();  // browser_window_assistant.cpp

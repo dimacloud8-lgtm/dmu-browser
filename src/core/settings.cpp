@@ -73,6 +73,9 @@ Settings loadSettings(const QString &path)
     s.speechRate = qBound(50, store.value("speechRate", defaults.speechRate).toInt(), 300);
     s.speechPitch = qBound(50, store.value("speechPitch", defaults.speechPitch).toInt(), 200);
     s.speechVoice = store.value("speechVoice", defaults.speechVoice).toString().left(200);
+    s.videoRate = qBound(50, store.value("videoRate", defaults.videoRate).toInt(), 300);
+    s.videoAutoFullscreen = store.value("videoAutoFullscreen", defaults.videoAutoFullscreen).toBool();
+    s.videoGestures = store.value("videoGestures", defaults.videoGestures).toBool();
     s.aiModel = dmu::ai::models::normalize(store.value("aiModel", defaults.aiModel).toString());
     s.aiConsent = store.value("aiConsent", defaults.aiConsent).toBool();
     s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
@@ -144,6 +147,9 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("speechRate", qBound(50, s.speechRate, 300));
     store.setValue("speechPitch", qBound(50, s.speechPitch, 200));
     store.setValue("speechVoice", s.speechVoice.left(200));
+    store.setValue("videoRate", qBound(50, s.videoRate, 300));
+    store.setValue("videoAutoFullscreen", s.videoAutoFullscreen);
+    store.setValue("videoGestures", s.videoGestures);
     store.setValue("aiModel", dmu::ai::models::normalize(s.aiModel));
     store.setValue("aiConsent", s.aiConsent);
     store.setValue("clearDataOnExit", s.clearDataOnExit);

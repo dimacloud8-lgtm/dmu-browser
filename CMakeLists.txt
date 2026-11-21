@@ -24,6 +24,7 @@ set(DMU_CORE_SOURCES
     src/core/policy.cpp
     src/core/reader.cpp
     src/core/speech.cpp
+    src/core/video.cpp
     src/core/translate.cpp
     src/extensions/extension.cpp
     src/extensions/extension_store.cpp
@@ -105,6 +106,7 @@ qt_add_executable(DMU
     src/ui/qr_dialog.cpp
     src/ui/cloud_sync_dialog.cpp
     src/ui/browser_window_sync.cpp
+    src/ui/browser_window_video.cpp
     src/ui/tab_search_dialog.cpp
     src/ui/cookies_dialog.cpp
     src/ui/page_capture.cpp
