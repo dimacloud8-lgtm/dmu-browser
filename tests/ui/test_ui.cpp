@@ -243,6 +243,25 @@ private slots:
         QVERIFY(editedPath.endsWith(".jpg"));
     }
 
+    void backgroundDataUrlIsCachedAndFollowsTheFile()
+    {
+        QTemporaryDir dir;
+        QImage red(200, 120, QImage::Format_RGB32), blue(200, 120, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        blue.fill(Qt::blue);
+        const QString path = dir.filePath("bg.png");
+        QVERIFY(red.save(path));
+        const QString first = theme::backgroundDataUrl(path);
+        QVERIFY(first.startsWith("data:image/png;base64,"));
+        QCOMPARE(theme::backgroundDataUrl(path), first);  // served from the cache
+        QTest::qWait(1100);  // modification time has a resolution of up to a second on some file systems
+        QVERIFY(blue.save(path));
+        const QString second = theme::backgroundDataUrl(path);
+        QVERIFY(second != first);  // a changed file is read again
+        QVERIFY(QFile::remove(path));
+        QVERIFY(theme::backgroundDataUrl(path).isEmpty());  // a missing file is not served from the cache
+    }
+
     void renderBackgroundFollowsCssRules()
     {
         QImage source(400, 200, QImage::Format_RGB32);

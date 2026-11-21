@@ -440,21 +440,32 @@ bool saveEditedImage(const QImage &image, const QString &libraryDir, QString *sa
 QString backgroundDataUrl(const QString &path)
 {
     if (path.isEmpty()) return {};
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > MaximumDataUrlBytes) return {};
-    const QByteArray bytes = file.readAll();
-    const QString mime = imageMimeType(bytes);  // JPEG, PNG, GIF or WebP; anything else is refused
-    if (mime.isEmpty()) return {};
-    if (mime == QLatin1String("image/webp")) {
-        const QByteArray chunk = bytes.mid(12, 4);
-        if (chunk != "VP8 " && chunk != "VP8L" && chunk != "VP8X") return {};
-    } else {
-        QByteArray copy = bytes;  // the decoder must recognise the content, a matching header alone is not enough
-        QBuffer buffer(&copy);
-        buffer.open(QIODevice::ReadOnly);
-        if (QImageReader(&buffer).read().isNull()) return {};  // first frame must decode
-    }
-    return QStringLiteral("data:%1;base64,").arg(mime) + QString::fromLatin1(bytes.toBase64());
+    // Start pages are built often (every new tab); decoding and base64 of a 1.4 MB picture each time is wasted work.
+    // One entry is enough: the same picture is used by all tabs. The key changes whenever the file does.
+    struct Cached { QString path; qint64 size{-1}; QDateTime modified; QString url; };
+    static Cached cache;
+    const QFileInfo info(path);
+    if (cache.size == info.size() && cache.modified == info.lastModified() && cache.path == path) return cache.url;
+
+    const auto result = [&]() -> QString {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > MaximumDataUrlBytes) return {};
+        const QByteArray bytes = file.readAll();
+        const QString mime = imageMimeType(bytes);  // JPEG, PNG, GIF or WebP; anything else is refused
+        if (mime.isEmpty()) return {};
+        if (mime == QLatin1String("image/webp")) {
+            const QByteArray chunk = bytes.mid(12, 4);
+            if (chunk != "VP8 " && chunk != "VP8L" && chunk != "VP8X") return {};
+        } else {
+            QByteArray copy = bytes;  // the decoder must recognise the content, a matching header alone is not enough
+            QBuffer buffer(&copy);
+            buffer.open(QIODevice::ReadOnly);
+            if (QImageReader(&buffer).read().isNull()) return {};  // first frame must decode
+        }
+        return QStringLiteral("data:%1;base64,").arg(mime) + QString::fromLatin1(bytes.toBase64());
+    }();
+    cache = {path, info.size(), info.lastModified(), result};
+    return result;
 }
 
 QString startBackgroundDataUrl(const Settings &settings)
