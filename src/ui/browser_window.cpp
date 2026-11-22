@@ -97,7 +97,6 @@ constexpr int SessionSaveDelayMs = 2000;
 constexpr int StatusTimeoutMs = 4000;
 constexpr int MaximumClosedTabs = 20;
 constexpr int StartShortcuts = 8;
-constexpr double ZoomStep = 0.1;
 
 QString tabLabel(const QString &title)
 {
@@ -573,9 +572,9 @@ void BrowserWindow::setupActions()
     menu->addSeparator();
 
     add(createAction("Знайти на сторінці", QKeySequence::Find, tab([](BrowserTab *t) { t->showFindBar(); })));
-    add(createAction("Збільшити", QKeySequence(Qt::CTRL | Qt::Key_Equal), tab([](BrowserTab *t) { t->zoomBy(ZoomStep); })));
-    createAction({}, QKeySequence(Qt::CTRL | Qt::Key_Plus), tab([](BrowserTab *t) { t->zoomBy(ZoomStep); }));
-    add(createAction("Зменшити", QKeySequence(Qt::CTRL | Qt::Key_Minus), tab([](BrowserTab *t) { t->zoomBy(-ZoomStep); })));
+    add(createAction("Збільшити", QKeySequence(Qt::CTRL | Qt::Key_Equal), tab([](BrowserTab *t) { t->zoomStep(+1); })));
+    createAction({}, QKeySequence(Qt::CTRL | Qt::Key_Plus), tab([](BrowserTab *t) { t->zoomStep(+1); }));
+    add(createAction("Зменшити", QKeySequence(Qt::CTRL | Qt::Key_Minus), tab([](BrowserTab *t) { t->zoomStep(-1); })));
     add(createAction("Масштаб 100%", QKeySequence(Qt::CTRL | Qt::Key_0), tab([](BrowserTab *t) { t->resetZoom(); })));
     add(createAction("Друк у PDF…", QKeySequence(Qt::CTRL | Qt::Key_P), [this] { printCurrent(); }));
     add(createAction("Зберегти сторінку…", QKeySequence::Save, tab([](BrowserTab *t) {

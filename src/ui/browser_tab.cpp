@@ -1,4 +1,6 @@
 #include "browser_tab.h"
+
+#include "data/zoom_store.h"
 #include <QWebEngineLoadingInfo>
 #include "split_pane.h"
 #include "tabs/split_layout.h"
@@ -14,6 +16,8 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
+#include <QWheelEvent>
+#include <QChildEvent>
 #include <QVBoxLayout>
 #include <QWebEngineCertificateError>
 #include <QWebEngineFindTextResult>
@@ -49,6 +53,10 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     splitter_->addWidget(contentSplitter_);
     auto *webView = new WebView(contentSplitter_);
     view_ = webView;
+    view_->installEventFilter(this);
+    for (QObject *child : view_->children()) {
+        if (child->isWidgetType()) child->installEventFilter(this);
+    }
     webView->setTranslateAvailable(true);
     webView->setSplitLinkAvailable(true);
     connect(webView, &WebView::splitLinkRequested, this, [this](const QUrl &url) { openSplit(url); });
@@ -329,6 +337,30 @@ void BrowserTab::zoomBy(double delta)
     view_->setZoomFactor(std::clamp(view_->zoomFactor() + delta, MinimumZoom, MaximumZoom));
     emit statusMessage(QStringLiteral("Масштаб: %1%").arg(qRound(view_->zoomFactor() * 100)));
     emit zoomChanged(view_->zoomFactor());
+}
+
+void BrowserTab::zoomStep(int direction)
+{
+    view_->setZoomFactor(std::clamp(steppedZoom(view_->zoomFactor(), direction), MinimumZoom, MaximumZoom));
+    emit statusMessage(QStringLiteral("Масштаб: %1%").arg(qRound(view_->zoomFactor() * 100)));
+    emit zoomChanged(view_->zoomFactor());
+}
+
+// Ctrl + wheel zooms the page (touchpads send many small deltas: one step per 120 units).
+bool BrowserTab::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == view_ && event->type() == QEvent::ChildAdded) {
+        if (auto *child = static_cast<QChildEvent *>(event)->child(); child && child->isWidgetType()) child->installEventFilter(this);
+    } else if (event->type() == QEvent::Wheel) {
+        auto *wheel = static_cast<QWheelEvent *>(event);
+        if (wheel->modifiers().testFlag(Qt::ControlModifier)) {
+            wheelZoomRemainder_ += wheel->angleDelta().y();
+            while (wheelZoomRemainder_ >= 120) { zoomStep(+1); wheelZoomRemainder_ -= 120; }
+            while (wheelZoomRemainder_ <= -120) { zoomStep(-1); wheelZoomRemainder_ += 120; }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void BrowserTab::resetZoom()

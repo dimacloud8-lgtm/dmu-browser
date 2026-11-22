@@ -9,6 +9,25 @@
 
 namespace dmu {
 
+double steppedZoom(double current, int direction)
+{
+    static const double steps[] = {0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0};
+    constexpr double Epsilon = 0.005;
+    if (direction > 0) {
+        for (const double step : steps) {
+            if (step > current + Epsilon) return step;
+        }
+        return steps[std::size(steps) - 1];
+    }
+    if (direction < 0) {
+        for (auto it = std::rbegin(steps); it != std::rend(steps); ++it) {
+            if (*it < current - Epsilon) return *it;
+        }
+        return steps[0];
+    }
+    return current;
+}
+
 ZoomStore::ZoomStore(QString path) : path_(std::move(path)) { load(); }
 
 double ZoomStore::zoomFor(const QString &host) const

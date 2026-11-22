@@ -1017,6 +1017,24 @@ private slots:
         QCOMPARE(bad.backgroundBlur, 0);
     }
 
+    void zoomStepsFollowBrowserPresets()
+    {
+        QCOMPARE(steppedZoom(1.0, +1), 1.1);
+        QCOMPARE(steppedZoom(1.0, -1), 0.9);
+        QCOMPARE(steppedZoom(1.1, +1), 1.25);
+        QCOMPARE(steppedZoom(1.25, -1), 1.1);
+        QCOMPARE(steppedZoom(1.2, +1), 1.25);   // between steps: the nearest one in that direction
+        QCOMPARE(steppedZoom(1.2, -1), 1.1);
+        QCOMPARE(steppedZoom(5.0, +1), 5.0);    // limits
+        QCOMPARE(steppedZoom(0.25, -1), 0.25);
+        QCOMPARE(steppedZoom(1.0, 0), 1.0);
+        double z = 1.0;
+        for (int i = 0; i < 40; ++i) z = steppedZoom(z, +1);
+        QCOMPARE(z, 5.0);
+        for (int i = 0; i < 40; ++i) z = steppedZoom(z, -1);
+        QCOMPARE(z, 0.25);
+    }
+
     void downloadSettingsDefaultsRoundTripAndClamping()
     {
         QTemporaryDir dir;

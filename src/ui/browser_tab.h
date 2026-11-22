@@ -66,6 +66,7 @@ public:
     bool isLoading() const { return loading_; }
 
     void zoomBy(double delta);
+    void zoomStep(int direction);  // browser-style steps, see steppedZoom()
     void resetZoom();
     void showFindBar();
     void toggleDevTools();
@@ -120,7 +121,11 @@ signals:
     void translateRequested();
     void splitStateChanged(bool open);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
+    int wheelZoomRemainder_{0};
     TranslationState translation_{TranslationState::Idle};
     QString translationTarget_;
     QString translationSource_;

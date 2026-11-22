@@ -7,6 +7,10 @@ namespace dmu {
 
 // Per-host zoom factors. An empty path keeps the store in memory only
 // (private / Tor windows), so no browsing trace reaches the disk.
+// Next page zoom for Ctrl+wheel and the keyboard: the usual browser steps (25 % … 500 %); direction > 0 zooms in.
+// A value between two steps moves to the nearest step in that direction.
+double steppedZoom(double current, int direction);
+
 class ZoomStore final
 {
 public:
