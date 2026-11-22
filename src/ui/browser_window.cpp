@@ -544,56 +544,69 @@ void BrowserWindow::setupActions()
     createAction({}, QKeySequence(Qt::CTRL | Qt::Key_H), [this] { showLibrary(1); });
     add(createAction("Завантаження…", QKeySequence(Qt::CTRL | Qt::Key_J),
                      [this] { showDownloads(); }));
-    add(createAction("Розділений екран", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_2), [this] { toggleSplitScreen(); }));
-    add(createAction("Розділений екран: поміняти панелі", {}, [this] { if (currentTab()) currentTab()->swapSplitPanes(); }));
-    add(createAction("Розділений екран: горизонтально/вертикально", {}, [this] { if (currentTab()) currentTab()->toggleSplitOrientation(); }));
-    add(createAction("Розділений екран: рівні частини", {}, [this] { if (currentTab()) currentTab()->resetSplitRatio(); }));
-    add(createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
-    add(createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
-    add(createAction("Озвучити сторінку", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U), [this] { speechPanel_->toggle(currentTab()); }));
-    buildVideoMenu(menu);
-    add(createAction("AI-асистент…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Y), [this] { showAssistant(); }))->setEnabled(!options_.tor);
-    add(createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
-    add(createAction("Панель приватності…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { showPrivacyDashboard(); }));
-    add(createAction("QR-код…", {}, [this] { showQrDialog(); }));
-    add(createAction("Робочі простори…", QKeySequence(), [this] { showWorkspacesMenu(); }));
-    add(createAction("Хмарна синхронізація…", QKeySequence(), [this] { showSyncDialog(); }))->setEnabled(syncService_ != nullptr);
-    add(createAction("Зберегти офлайн", {}, tab([this](BrowserTab *t) { saveOffline(t, false); })));
-    add(createAction("Офлайн-сторінки…", {}, [this] { showOfflineMenu(); }));
-    add(createAction("Дозволи сайтів…", {}, [this] { openPermissions(); }));
-    add(createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
-    add(createAction("Оформлення…", {}, [this] { openAppearance(); }));
-    add(createAction("Розширення…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), [this] { showExtensions(); }));
-    vaultAction_ = add(createAction("Паролі…", {}, [this] { showPasswordVault(); }));
+    menu->addSeparator();
+
+    // Compact menu: related items are grouped into submenus (the long flat list did not fit on small screens).
+    // Every action belongs to the window, so shortcuts work regardless of the submenu.
+    QMenu *pageMenu = menu->addMenu(QStringLiteral("Сторінка"));
+    const auto addTo = [&](QMenu *target, QAction *action) { target->addAction(action); return action; };
+    addTo(pageMenu, createAction("Знайти на сторінці", QKeySequence::Find, tab([](BrowserTab *t) { t->showFindBar(); })));
+    addTo(pageMenu, createAction("Збільшити", QKeySequence(Qt::CTRL | Qt::Key_Equal), tab([](BrowserTab *t) { t->zoomStep(+1); })));
+    createAction({}, QKeySequence(Qt::CTRL | Qt::Key_Plus), tab([](BrowserTab *t) { t->zoomStep(+1); }));
+    addTo(pageMenu, createAction("Зменшити", QKeySequence(Qt::CTRL | Qt::Key_Minus), tab([](BrowserTab *t) { t->zoomStep(-1); })));
+    addTo(pageMenu, createAction("Масштаб 100%", QKeySequence(Qt::CTRL | Qt::Key_0), tab([](BrowserTab *t) { t->resetZoom(); })));
+    pageMenu->addSeparator();
+    addTo(pageMenu, createAction("Друк у PDF…", QKeySequence(Qt::CTRL | Qt::Key_P), [this] { printCurrent(); }));
+    addTo(pageMenu, createAction("Зберегти сторінку…", QKeySequence::Save, tab([](BrowserTab *t) {
+        if (!t->isInternal()) t->page()->triggerAction(QWebEnginePage::SavePage);
+    })));
+    addTo(pageMenu, createAction("Знімок екрана…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { captureScreenshot(); }));
+    addTo(pageMenu, createAction("Повний екран", QKeySequence(Qt::Key_F11), [this] { toggleFullScreen(!isFullScreen()); }));
+    auto *devTools = addTo(pageMenu, createAction("Інструменти розробника",
+        QKeySequence(Qt::Key_F12), tab([](BrowserTab *t) { t->toggleDevTools(); })));
+    devTools->setEnabled(policy_.allowDevTools);
+
+    QMenu *toolsMenu = menu->addMenu(QStringLiteral("Інструменти"));
+    addTo(toolsMenu, createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
+    addTo(toolsMenu, createAction("Озвучити сторінку", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U), [this] { speechPanel_->toggle(currentTab()); }));
+    buildVideoMenu(toolsMenu);
+    addTo(toolsMenu, createAction("AI-асистент…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Y), [this] { showAssistant(); }))->setEnabled(!options_.tor);
+    addTo(toolsMenu, createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
+    addTo(toolsMenu, createAction("QR-код…", {}, [this] { showQrDialog(); }));
+
+    QMenu *splitMenu = menu->addMenu(QStringLiteral("Розділений екран"));
+    addTo(splitMenu, createAction("Розділити / закрити", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_2), [this] { toggleSplitScreen(); }));
+    addTo(splitMenu, createAction("Поміняти панелі", {}, [this] { if (currentTab()) currentTab()->swapSplitPanes(); }));
+    addTo(splitMenu, createAction("Горизонтально/вертикально", {}, [this] { if (currentTab()) currentTab()->toggleSplitOrientation(); }));
+    addTo(splitMenu, createAction("Рівні частини", {}, [this] { if (currentTab()) currentTab()->resetSplitRatio(); }));
+
+    QMenu *dataMenu = menu->addMenu(QStringLiteral("Дані та синхронізація"));
+    addTo(dataMenu, createAction("Робочі простори…", QKeySequence(), [this] { showWorkspacesMenu(); }));
+    addTo(dataMenu, createAction("Хмарна синхронізація…", QKeySequence(), [this] { showSyncDialog(); }))->setEnabled(syncService_ != nullptr);
+    addTo(dataMenu, createAction("Зберегти офлайн", {}, tab([this](BrowserTab *t) { saveOffline(t, false); })));
+    addTo(dataMenu, createAction("Офлайн-сторінки…", {}, [this] { showOfflineMenu(); }));
+    vaultAction_ = addTo(dataMenu, createAction("Паролі…", {}, [this] { showPasswordVault(); }));
     vaultAction_->setEnabled(policy_.allowPasswordVault && PasswordVault::isSupported());
     if (!PasswordVault::isSupported()) {
         vaultAction_->setToolTip(QStringLiteral("Доступно лише у Windows"));
     }
-    menu->addSeparator();
 
-    add(createAction("Знайти на сторінці", QKeySequence::Find, tab([](BrowserTab *t) { t->showFindBar(); })));
-    add(createAction("Збільшити", QKeySequence(Qt::CTRL | Qt::Key_Equal), tab([](BrowserTab *t) { t->zoomStep(+1); })));
-    createAction({}, QKeySequence(Qt::CTRL | Qt::Key_Plus), tab([](BrowserTab *t) { t->zoomStep(+1); }));
-    add(createAction("Зменшити", QKeySequence(Qt::CTRL | Qt::Key_Minus), tab([](BrowserTab *t) { t->zoomStep(-1); })));
-    add(createAction("Масштаб 100%", QKeySequence(Qt::CTRL | Qt::Key_0), tab([](BrowserTab *t) { t->resetZoom(); })));
-    add(createAction("Друк у PDF…", QKeySequence(Qt::CTRL | Qt::Key_P), [this] { printCurrent(); }));
-    add(createAction("Зберегти сторінку…", QKeySequence::Save, tab([](BrowserTab *t) {
-        if (!t->isInternal()) t->page()->triggerAction(QWebEnginePage::SavePage);
-    })));
-    add(createAction("Повний екран", QKeySequence(Qt::Key_F11), [this] { toggleFullScreen(!isFullScreen()); }));
-    auto *devTools = add(createAction("Інструменти розробника",
-        QKeySequence(Qt::Key_F12), tab([](BrowserTab *t) { t->toggleDevTools(); })));
-    devTools->setEnabled(policy_.allowDevTools);
-    menu->addSeparator();
-
-    add(createAction("Захист (Privacy Shield)…", {}, [this] { showPrivacyShield(); }));
-    auto *filters = add(createAction("Імпорт списку блокування…", {}, [this] { importFilterList(); }));
+    QMenu *privacyMenu = menu->addMenu(QStringLiteral("Приватність і захист"));
+    addTo(privacyMenu, createAction("Панель приватності…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { showPrivacyDashboard(); }));
+    addTo(privacyMenu, createAction("Захист (Privacy Shield)…", {}, [this] { showPrivacyShield(); }));
+    addTo(privacyMenu, createAction("Дозволи сайтів…", {}, [this] { openPermissions(); }));
+    addTo(privacyMenu, createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
+    auto *filters = addTo(privacyMenu, createAction("Імпорт списку блокування…", {}, [this] { importFilterList(); }));
     filters->setEnabled(policy_.allowFilterImport);
-    add(createAction("Очистити дані перегляду…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Delete), [this] {
+    addTo(privacyMenu, createAction("Очистити дані перегляду…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Delete), [this] {
         const auto answer = QMessageBox::question(this, "DMU", "Видалити cookies, кеш та історію?",
                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer == QMessageBox::Yes) clearBrowsingData();
     }));
+    menu->addSeparator();
+
+    add(createAction("Оформлення…", {}, [this] { openAppearance(); }));
+    add(createAction("Розширення…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), [this] { showExtensions(); }));
     add(createAction("Інший профіль…", {}, [this] { switchProfile(); }))
         ->setEnabled(!options_.isEphemeral());
     add(createAction("Налаштування…", QKeySequence(Qt::CTRL | Qt::Key_Comma), [this] { openSettings(); }));

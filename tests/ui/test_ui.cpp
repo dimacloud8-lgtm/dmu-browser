@@ -3,6 +3,7 @@
 #include "ui/library_dialog.h"
 #include "ui/appearance_dialog.h"
 #include "ui/background_editor_dialog.h"
+#include "ui/background_preview.h"
 #include "ui/window_geometry.h"
 #include "data/permission_store.h"
 #include "ui/permissions_dialog.h"
@@ -323,6 +324,45 @@ private slots:
         dialog.show();
         QCoreApplication::processEvents();
         QVERIFY(scroll->verticalScrollBar()->maximum() > 0);  // content taller than the window: scrollable
+    }
+
+    void appearanceDialogLivePreviewMovesAndZoomsThePicture()
+    {
+        QTemporaryDir dir;
+        QImage image(640, 400, QImage::Format_RGB32);
+        image.fill(QColor("#3366cc"));
+        QVERIFY(image.save(dir.filePath("own.png")));
+        QString saved, notice, error;
+        QVERIFY(theme::importToLibrary(dir.filePath("own.png"), dir.filePath("theme/library"), &saved, &notice, &error));
+        Settings original;
+        original.startBackground = "none";
+        QList<Settings> previews;
+        AppearanceDialog dialog(original, dir.filePath("theme/background.jpg"), [&previews](const Settings &s) { previews.append(s); });
+        BackgroundPreview *live = nullptr;  // not a Q_OBJECT: qobject_cast would match any widget
+        for (auto *widget : dialog.findChildren<QWidget *>()) {
+            if (auto *candidate = dynamic_cast<BackgroundPreview *>(widget)) live = candidate;
+        }
+        QVERIFY(live);
+        dialog.show();
+        QCoreApplication::processEvents();
+        QVERIFY(!live->isVisible());  // nothing to place without a picture
+        for (auto *button : dialog.findChildren<QToolButton *>()) {
+            if (button->property("libraryPath").toString() == saved) button->click();
+        }
+        QCoreApplication::processEvents();
+        QVERIFY(live->isVisible());
+        live->onPan(10, 90);  // what dragging the picture does
+        QCOMPARE(dialog.result().backgroundPosX, 10);
+        QCOMPARE(dialog.result().backgroundPosY, 90);
+        QCOMPARE(previews.last().backgroundPosX, 10);  // the start page behind follows
+        live->onZoom(180);
+        QCOMPARE(dialog.result().backgroundZoom, 180);
+        for (auto *button : dialog.findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("Скинути положення")) button->click();
+        }
+        QCOMPARE(dialog.result().backgroundZoom, 100);
+        QCOMPARE(dialog.result().backgroundPosX, 50);
+        if (qEnvironmentVariableIsSet("DMU_SHOT")) dialog.grab().save(qEnvironmentVariable("DMU_SHOT"));
     }
 
     void renderBackgroundFollowsCssRules()

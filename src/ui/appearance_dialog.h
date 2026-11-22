@@ -9,12 +9,16 @@
 class QButtonGroup;
 class QCheckBox;
 class QGridLayout;
+class QShowEvent;
+class QComboBox;
 class QLabel;
 class QRadioButton;
 class QSlider;
 class QToolButton;
 
 namespace dmu {
+
+class BackgroundPreview;
 
 // Theme mode, accent colour and start-page background (built-in, or the user's own still/animated pictures from
 // a library; fitting is done in BackgroundEditorDialog). Changes are previewed live
@@ -29,6 +33,9 @@ public:
 
     // Only the appearance fields are meaningful.
     const Settings &result() const { return settings_; }
+
+protected:
+    void showEvent(QShowEvent *event) override;  // re-applies the visibility of the preview panel
 
 private:
     void setAccent(const QColor &color);
@@ -58,6 +65,12 @@ private:
     QPushButton *removeButton_{};
     QPushButton *editButton_{};
     QSlider *dim_{};
+    BackgroundPreview *livePreview_{};
+    QComboBox *fitBox_{};
+    QSlider *zoomSlider_{};
+    QLabel *zoomLabel_{};
+    QWidget *fitPanel_{};
+    QString previewKey_;
     QLabel *dimLabel_{};
 };
 

@@ -1,11 +1,13 @@
 #include "appearance_dialog.h"
 
 #include "background_editor_dialog.h"
+#include "background_preview.h"
 #include "theme.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
@@ -155,13 +157,68 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
 
     auto *imageButtons = new QHBoxLayout;
     auto *choose = new QPushButton(QStringLiteral("Додати зображення…"), imageBox);
-    editButton_ = new QPushButton(QStringLiteral("Редагувати та підігнати…"), imageBox);
+    editButton_ = new QPushButton(QStringLiteral("Розширений редактор…"), imageBox);
     removeButton_ = new QPushButton(QStringLiteral("Видалити з бібліотеки"), imageBox);
     imageButtons->addWidget(choose);
     imageButtons->addWidget(editButton_);
     imageButtons->addWidget(removeButton_);
     imageButtons->addStretch(1);
     imageLayout->addLayout(imageButtons);
+
+    // --- live preview: drag to move the picture, wheel (or the slider) to zoom, the start page behind follows
+    fitPanel_ = new QWidget(imageBox);
+    auto *fitLayout = new QVBoxLayout(fitPanel_);
+    fitLayout->setContentsMargins(0, 0, 0, 0);
+    fitLayout->addWidget(new QLabel(QStringLiteral("Попередній перегляд і положення (перетягніть зображення, коліщатко — масштаб):"), fitPanel_));
+    livePreview_ = new BackgroundPreview(fitPanel_);
+    livePreview_->setMinimumSize(280, 150);
+    livePreview_->setMaximumHeight(220);
+    fitLayout->addWidget(livePreview_);
+    auto *fitRow = new QHBoxLayout;
+    fitBox_ = new QComboBox(fitPanel_);
+    fitBox_->addItem(QStringLiteral("Заповнити"), QStringLiteral("cover"));
+    fitBox_->addItem(QStringLiteral("Вмістити"), QStringLiteral("contain"));
+    fitBox_->addItem(QStringLiteral("Розтягнути"), QStringLiteral("stretch"));
+    fitBox_->addItem(QStringLiteral("По центру"), QStringLiteral("center"));
+    zoomLabel_ = new QLabel(fitPanel_);
+    zoomSlider_ = new QSlider(Qt::Horizontal, fitPanel_);
+    zoomSlider_->setRange(100, 300);
+    auto *resetPosition = new QPushButton(QStringLiteral("Скинути положення"), fitPanel_);
+    fitRow->addWidget(fitBox_);
+    fitRow->addWidget(zoomLabel_);
+    fitRow->addWidget(zoomSlider_, 1);
+    fitRow->addWidget(resetPosition);
+    fitLayout->addLayout(fitRow);
+    imageLayout->addWidget(fitPanel_);
+    livePreview_->onPan = [this](int x, int y) {
+        settings_.backgroundPosX = x;
+        settings_.backgroundPosY = y;
+        syncControls();
+        emitPreview();
+    };
+    livePreview_->onZoom = [this](int zoom) {
+        settings_.backgroundZoom = zoom;
+        syncControls();
+        emitPreview();
+    };
+    connect(fitBox_, &QComboBox::currentIndexChanged, this, [this] {
+        settings_.backgroundFit = fitBox_->currentData().toString();
+        syncControls();
+        emitPreview();
+    });
+    connect(zoomSlider_, &QSlider::valueChanged, this, [this](int zoom) {
+        settings_.backgroundZoom = zoom;
+        syncControls();
+        emitPreview();
+    });
+    connect(resetPosition, &QPushButton::clicked, this, [this] {
+        settings_.backgroundFit = QStringLiteral("cover");
+        settings_.backgroundZoom = 100;
+        settings_.backgroundPosX = 50;
+        settings_.backgroundPosY = 50;
+        syncControls();
+        emitPreview();
+    });
 
     dimLabel_ = new QLabel(imageBox);
     dim_ = new QSlider(Qt::Horizontal, imageBox);
@@ -218,6 +275,12 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
     const QRect area = (parent ? parent->screen() : QGuiApplication::primaryScreen())->availableGeometry();
     resize(std::min(640, area.width() * 85 / 100), std::min(body->sizeHint().height() + 70, area.height() * 85 / 100));
     setMinimumSize(std::min(420, area.width()), std::min(300, area.height()));
+}
+
+void AppearanceDialog::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    syncControls();
 }
 
 void AppearanceDialog::setAccent(const QColor &color)
@@ -384,6 +447,29 @@ void AppearanceDialog::syncControls()
         dim_->setValue(settings_.backgroundDim);
     }
     dimLabel_->setText(QStringLiteral("Затемнення фону: %1 %").arg(settings_.backgroundDim));
+
+    // live preview: shown for picture backgrounds (built-in CSS animations have no picture to place)
+    const bool placeable = !theme::isAnimatedBackground(settings_.startBackground) && theme::hasStartBackground(settings_);
+    fitPanel_->setVisible(placeable);
+    if (placeable) {
+        const QString key = settings_.startBackground + QLatin1Char('|') + settings_.backgroundImage;
+        if (key != previewKey_) {  // reload the picture only when it changed (an animation must not restart on every slider move)
+            previewKey_ = key;
+            const QString path = custom ? settings_.backgroundImage : QString();
+            if (custom && theme::isAnimatedImageFile(path)) livePreview_->setAnimation(path);
+            else livePreview_->setStill(theme::startBackgroundImage(settings_));
+        }
+        {
+            const QSignalBlocker b1(fitBox_), b2(zoomSlider_);
+            fitBox_->setCurrentIndex(std::max(0, fitBox_->findData(settings_.backgroundFit)));
+            zoomSlider_->setValue(settings_.backgroundZoom);
+        }
+        zoomLabel_->setText(QStringLiteral("Масштаб %1 %").arg(settings_.backgroundZoom));
+        livePreview_->setParams(settings_.backgroundFit, settings_.backgroundZoom, settings_.backgroundPosX,
+                                settings_.backgroundPosY, settings_.backgroundDim);
+    } else {
+        previewKey_.clear();
+    }
 }
 
 void AppearanceDialog::emitPreview()
