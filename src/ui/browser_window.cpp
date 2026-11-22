@@ -322,6 +322,7 @@ void BrowserWindow::setupProfile()
     filter_->setStatsStore(privacyStats_);
     profile_->setUrlRequestInterceptor(filter_);
     cosmetic_.loadFromFile(dataRoot_ + QStringLiteral("/filters/cosmetic.txt"));
+    safety_.loadFromFile(dataRoot_ + QStringLiteral("/filters/malicious.txt"));
 
     auto flag = blockThirdPartyCookies_;
     privacy::PrivacyStatsStore *stats = privacyStats_;
@@ -599,6 +600,7 @@ void BrowserWindow::setupActions()
     addTo(privacyMenu, createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
     auto *filters = addTo(privacyMenu, createAction("Імпорт списку блокування…", {}, [this] { importFilterList(); }));
     filters->setEnabled(policy_.allowFilterImport);
+    addTo(privacyMenu, createAction("Імпорт списку шкідливих сайтів…", {}, [this] { importMaliciousList(); }));
     addTo(privacyMenu, createAction("Очистити дані перегляду…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Delete), [this] {
         const auto answer = QMessageBox::question(this, "DMU", "Видалити cookies, кеш та історію?",
                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
@@ -683,6 +685,7 @@ BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startP
     services.prompter = prompter_;
     services.stats = privacyStats_;
     services.cosmetic = &cosmetic_;
+    services.safety = &safety_;
     services.devToolsAllowed = policy_.allowDevTools;
     services.windowFactory = [this](QWebEnginePage::WebWindowType type) -> QWebEnginePage * {
         BrowserTab *tab = openTab(QUrl(), type == QWebEnginePage::WebBrowserBackgroundTab, false);
@@ -1297,6 +1300,27 @@ void BrowserWindow::importFilterList()
     }
     statusBar()->showMessage(QStringLiteral("Фільтр оновлено: %1 доменів, %2 правил приховування реклами")
                                  .arg(filter_->blockedHostCount()).arg(cosmetic_.ruleCount()), StatusTimeoutMs);
+}
+
+void BrowserWindow::importMaliciousList()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Список шкідливих і фішингових сайтів"), {},
+        QStringLiteral("Списки хостів (*.txt *.list);;Усі файли (*.*)"));
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 64 * 1024 * 1024) {
+        QMessageBox::warning(this, QStringLiteral("DMU Safety"), QStringLiteral("Файл не вдалося прочитати (до 64 МБ)."));
+        return;
+    }
+    const int added = safety_.addHostList(QString::fromUtf8(file.readAll()));
+    if (added == 0) {
+        QMessageBox::warning(this, QStringLiteral("DMU Safety"), QStringLiteral("У файлі немає нових доменів."));
+        return;
+    }
+    if (!options_.isEphemeral()) safety_.saveToFile(dataRoot_ + QStringLiteral("/filters/malicious.txt"));
+    statusBar()->showMessage(QStringLiteral("Додано %1 шкідливих хостів (усього %2)").arg(added).arg(safety_.hostCount()),
+                             StatusTimeoutMs);
 }
 
 void BrowserWindow::openSettings()

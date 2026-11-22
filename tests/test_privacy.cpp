@@ -5,6 +5,7 @@
 #include "privacy/privacy_score.h"
 #include "privacy/privacy_stats.h"
 #include "privacy/qr_content.h"
+#include "privacy/safe_browsing.h"
 #include "privacy/site_utils.h"
 #include "privacy/stats_store.h"
 #include "privacy/vault_crypto.h"
@@ -295,6 +296,52 @@ private slots:
         CosmeticFilters big;
         QVERIFY(big.addList(many) > CosmeticFilters::MaxSelectorsPerPage);
         QCOMPARE(big.cssFor("a.com").count("{display:none!important}"), CosmeticFilters::MaxSelectorsPerPage);
+    }
+
+    void safeBrowsingKnownHostsAndHeuristics()
+    {
+        using Level = SafetyVerdict::Level;
+        SafeBrowsing sb;
+        QCOMPARE(sb.addHostList("# comment\nevil.example\n0.0.0.0 bad.test\n||phish.org^\nnot a host line\nEVIL.example\n"), 3);
+        const auto level = [&](const char *url) { return sb.check(QUrl(QString::fromUtf8(url))).level; };
+        QCOMPARE(level("https://evil.example/login"), Level::Malicious);
+        QCOMPARE(level("http://a.b.evil.example/"), Level::Malicious);  // subdomain of a listed host
+        QCOMPARE(level("https://bad.test/"), Level::Malicious);
+        QCOMPARE(level("https://phish.org/"), Level::Malicious);
+        QCOMPARE(level("https://notevil.example/"), Level::Safe);        // not a suffix match on text
+        QCOMPARE(level("https://example.com/"), Level::Safe);
+        QCOMPARE(level("https://www.google.com/search?q=x"), Level::Safe);
+        QCOMPARE(level("https://accounts.google.com/"), Level::Safe);    // the real service is never flagged
+        QCOMPARE(level("https://privatbank.ua/"), Level::Safe);
+        QCOMPARE(level("ftp://evil.example/"), Level::Safe);             // only web pages
+        QCOMPARE(level("https://paypal.com@evil2.example/"), Level::Suspicious);
+        QCOMPARE(level("https://paypal.com.secure-login.example/"), Level::Suspicious);
+        QCOMPARE(level("https://privatbank.ua-verify.example/"), Level::Suspicious);
+        QCOMPARE(level("https://paypal-support.example/"), Level::Suspicious);
+        QCOMPARE(level("http://203.0.113.9/signin/verify"), Level::Suspicious);
+        QCOMPARE(level("http://203.0.113.9/images/logo.png"), Level::Safe);  // an IP alone is not suspicious
+        QCOMPARE(sb.check(QUrl(QStringLiteral("https://\u043f\u0440\u0438\u043a\u043b\u0430\u0434.ua/"))).level, Level::Safe);  // a genuine Cyrillic domain
+        QVERIFY(SafeBrowsing::mixesScripts(QStringLiteral("p\u0430ypal")));  // Cyrillic "а" among Latin letters
+        QVERIFY(!SafeBrowsing::mixesScripts(QStringLiteral("paypal")));
+        QVERIFY(!SafeBrowsing::mixesScripts(QStringLiteral("\u043f\u0440\u0438\u043a\u043b\u0430\u0434")));
+        const QUrl homograph(QStringLiteral("https://p\u0430ypal.com/"));  // Cyrillic а inside "paypal"
+        QCOMPARE(sb.check(homograph).level, Level::Suspicious);
+        QVERIFY(!sb.check(homograph).reason.isEmpty());
+    }
+
+    void safeBrowsingPersistsAndLimitsInput()
+    {
+        QTemporaryDir dir;
+        SafeBrowsing a;
+        a.addHostList("one.example\ntwo.example\n");
+        const QString path = dir.filePath("malicious.txt");
+        QVERIFY(a.saveToFile(path));
+        SafeBrowsing b;
+        QVERIFY(b.loadFromFile(path));
+        QCOMPARE(b.hostCount(), 2);
+        QVERIFY(b.check(QUrl("https://two.example/")).level == SafetyVerdict::Level::Malicious);
+        QVERIFY(!b.loadFromFile(dir.filePath("none.txt")));
+        QCOMPARE(b.addHostList("bad host\n..\n-x.example\nlocalhost\nok-1.example\n"), 1);  // invalid names are dropped
     }
 
     void vaultImportsPythonVector()

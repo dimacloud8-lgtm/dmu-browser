@@ -3,6 +3,7 @@
 
 #include "core/url_utils.h"
 #include "privacy/cosmetic_filters.h"
+#include "privacy/safe_browsing.h"
 #include "privacy/site_utils.h"
 #include "privacy/stats_store.h"
 
@@ -10,10 +11,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QWebEngineHistory>
 #include <QWebEngineScript>
 #include <QWebEngineScriptCollection>
 #include <QMessageBox>
 #include <QTimer>
+#include <QUrlQuery>
+#include <QUuid>
 
 namespace dmu {
 
@@ -34,12 +38,38 @@ QString blockedPageHtml(const QUrl &url)
         "<p>Адміністратор обмежив перехід на цю адресу:</p><p><code>%1</code></p>")
         .arg(url.toDisplayString().toHtmlEscaped());
 }
+
+// Interstitial for a dangerous or suspicious address. Both buttons are plain links to a private address that the page
+// object recognises (with a secret nonce), so no script is needed.
+QString warningPageHtml(const QUrl &url, const privacy::SafetyVerdict &verdict, const QString &nonce)
+{
+    const bool malicious = verdict.level == privacy::SafetyVerdict::Level::Malicious;
+    const QString base = QStringLiteral("https://dmu-continue.invalid/%1").arg(nonce);
+    QUrlQuery open;
+    open.addQueryItem(QStringLiteral("u"), QString::fromLatin1(url.toEncoded().toPercentEncoding()));
+    return QStringLiteral(
+        "<!doctype html><meta charset=utf-8>"
+        "<meta http-equiv=Content-Security-Policy content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+        "<title>%1</title><style>"
+        "body{font:16px system-ui,sans-serif;max-width:600px;margin:12vh auto;padding:0 20px;color:#222;background:#fff}"
+        "@media(prefers-color-scheme:dark){body{color:#eee;background:#1c1c1e}}"
+        "h1{font-size:24px;color:%2}code{word-break:break-all}"
+        "a.safe{display:inline-block;margin:12px 12px 0 0;padding:10px 18px;border-radius:8px;background:#2563eb;color:#fff;text-decoration:none}"
+        "a.risk{font-size:13px;color:#888}</style>"
+        "<h1>%1</h1><p>%3</p><p><code>%4</code></p>"
+        "<a class=safe href=\"%5?back=1\">Повернутися назад</a><br>"
+        "<a class=risk href=\"%5?%6\">Я розумію ризик, відкрити сторінку</a>")
+        .arg(malicious ? QStringLiteral("Небезпечний сайт") : QStringLiteral("Підозріла адреса"),
+             malicious ? QStringLiteral("#dc2626") : QStringLiteral("#d97706"),
+             verdict.reason.toHtmlEscaped(), url.toDisplayString().toHtmlEscaped(), base, open.toString());
+}
 } // namespace
 
 BrowserPage::BrowserPage(QWebEngineProfile *profile, const Policy *policy, QObject *parent)
     : QWebEnginePage(profile, parent), policy_(policy)
 {
     popupWindow_.start();
+    safetyNonce_ = QUuid::createUuid().toString(QUuid::Id128);
 }
 
 static QString &offlineDirectory()
@@ -130,7 +160,35 @@ bool BrowserPage::acceptNavigationRequest(const QUrl &url, NavigationType type,
         QTimer::singleShot(0, this, [this, url] { showInternalHtml(blockedPageHtml(url)); });
         return false;
     }
+    if (handleSafety(url)) return false;
     applyCosmetic(url);
+    return true;
+}
+
+bool BrowserPage::handleSafety(const QUrl &url)
+{
+    if (url.host() == QLatin1String("dmu-continue.invalid")) {  // answer of the warning page
+        if (url.path() != QLatin1Char('/') + safetyNonce_) return true;  // forged: ignore
+        const QUrlQuery query(url);
+        if (query.hasQueryItem(QStringLiteral("back"))) {
+            QTimer::singleShot(0, this, [this] {
+                if (history()->canGoBack()) triggerAction(QWebEnginePage::Back);
+                else load(QUrl(QStringLiteral("about:blank")));
+            });
+            return true;
+        }
+        const QUrl target = QUrl::fromEncoded(QByteArray::fromPercentEncoding(query.queryItemValue(QStringLiteral("u")).toLatin1()));
+        if (target.isValid() && (target.scheme() == QLatin1String("http") || target.scheme() == QLatin1String("https"))) {
+            safetyAllowed_.insert(target.host().toLower());
+            QTimer::singleShot(0, this, [this, target] { load(target); });
+        }
+        return true;
+    }
+    if (!safety_ || safetyAllowed_.contains(url.host().toLower())) return false;
+    const privacy::SafetyVerdict verdict = safety_->check(url);
+    if (verdict.level == privacy::SafetyVerdict::Level::Safe) return false;
+    emit navigationBlocked(url);
+    QTimer::singleShot(0, this, [this, url, verdict] { showInternalHtml(warningPageHtml(url, verdict, safetyNonce_)); });
     return true;
 }
 

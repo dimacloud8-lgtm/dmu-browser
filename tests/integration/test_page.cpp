@@ -8,6 +8,7 @@
 #include "ui/page_capture.h"
 #include "ui/split_pane.h"
 #include "privacy/cosmetic_filters.h"
+#include "privacy/safe_browsing.h"
 #include "ui/browser_page.h"
 #include "ui/start_page.h"
 
@@ -186,6 +187,58 @@ private slots:
         QCOMPARE(displayOf("127.0.0.1##.ad-banner", "keep"), QString("block"));
         QCOMPARE(displayOf("other.example##.ad-banner", "ad"), QString("block"));      // another host: untouched
         QCOMPARE(displayOf("##.ad-banner\n127.0.0.1#@#.ad-banner", "ad"), QString("block"));  // exception
+    }
+
+    // End-to-end: a suspicious address shows a warning instead of the page; the warning offers a way back and an
+    // "open anyway" link that only works with the secret of this page.
+    void suspiciousAddressShowsWarningFirst()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    socket->readAll();
+                    const QByteArray body = "<html><head><title>real page</title></head><body>x</body></html>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: "
+                                  + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        privacy::SafeBrowsing safety;
+        QWebEngineProfile profile;
+        BrowserPage page(&profile, nullptr, nullptr);
+        page.setSafeBrowsing(&safety);
+        const auto settle = [&] { QTest::qWait(1500); };
+        const auto evaluate = [&](const QString &script) {
+            QString result;
+            QEventLoop loop;
+            page.runJavaScript(script, [&](const QVariant &value) { result = value.toString(); loop.quit(); });
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            loop.exec();
+            return result;
+        };
+        const QString suspicious = QString("http://127.0.0.1:%1/login/verify").arg(server.serverPort());
+        page.load(QUrl(suspicious));
+        settle();
+        QCOMPARE(page.title(), QString::fromUtf8("Підозріла адреса"));
+        const QString openAnyway = evaluate("document.querySelector('a.risk').href");
+        QVERIFY(openAnyway.startsWith("https://dmu-continue.invalid/"));
+
+        // a forged link (wrong secret) does nothing
+        page.load(QUrl("https://dmu-continue.invalid/forged?u=" + QUrl::toPercentEncoding(suspicious)));
+        settle();
+        QCOMPARE(page.title(), QString::fromUtf8("Підозріла адреса"));
+
+        // the real link opens the page, and the host is not warned about again in this page
+        page.load(QUrl(openAnyway));
+        settle();
+        QCOMPARE(page.title(), QString("real page"));
+        page.load(QUrl(suspicious));
+        settle();
+        QCOMPARE(page.title(), QString("real page"));
     }
 
     // The "open over HTTP" offer relies on telling connection failures from HTTP errors.

@@ -3,12 +3,13 @@
 #include "core/policy.h"
 
 #include <QElapsedTimer>
+#include <QSet>
 #include <QWebEnginePage>
 #include <functional>
 
 namespace dmu::privacy { class PrivacyStatsStore; }
 
-namespace dmu::privacy { class CosmeticFilters; }
+namespace dmu::privacy { class CosmeticFilters; class SafeBrowsing; }
 
 namespace dmu {
 
@@ -32,6 +33,9 @@ public:
     // Element-hiding filters; the CSS for the host of every main-frame navigation is injected before the page renders.
     void setCosmeticFilters(const privacy::CosmeticFilters *filters) { cosmetic_ = filters; }
 
+    // Warns before opening a known malicious / suspected phishing address (null = off).
+    void setSafeBrowsing(const privacy::SafeBrowsing *safety) { safety_ = safety; }
+
     // Loads trusted, app-generated HTML (start page, block page).
     void showInternalHtml(const QString &html);
 
@@ -46,7 +50,11 @@ protected:
                                   const QString &sourceId) override;
 
 private:
+    bool handleSafety(const QUrl &url);  // true: the navigation is handled (warning shown or override processed)
     void applyCosmetic(const QUrl &url);
+    const privacy::SafeBrowsing *safety_{nullptr};
+    QSet<QString> safetyAllowed_;  // hosts the user chose to open anyway, until the page object is gone
+    QString safetyNonce_;          // secret in the "open anyway" link: a website cannot forge it
     const privacy::CosmeticFilters *cosmetic_{nullptr};
     bool allowPopup();
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "privacy/cosmetic_filters.h"
+#include "privacy/safe_browsing.h"
 #include "core/launch_options.h"
 #include "core/policy.h"
 #include "core/settings.h"
@@ -179,6 +180,7 @@ private:
     void showDownloads();
     void showPasswordVault();
     void importFilterList();
+    void importMaliciousList();
     void toggleBookmark();
     void printCurrent();
     void launchSibling(const QStringList &arguments);
@@ -203,6 +205,7 @@ private:
 
     QWebEngineProfile *profile_{};
     FilterInterceptor *filter_{};
+    privacy::SafeBrowsing safety_;       // known malicious hosts + phishing heuristics
     privacy::CosmeticFilters cosmetic_;  // element-hiding rules imported with the filter lists
     DownloadManager *downloads_{};
     PermissionPrompter *prompter_{};

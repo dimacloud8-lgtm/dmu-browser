@@ -42,6 +42,7 @@ set(DMU_CORE_SOURCES
     src/net/tor_manager.cpp
     src/privacy/site_utils.cpp
     src/privacy/cosmetic_filters.cpp
+    src/privacy/safe_browsing.cpp
     src/privacy/privacy_stats.cpp
     src/privacy/privacy_score.cpp
     src/privacy/permission_ledger.cpp

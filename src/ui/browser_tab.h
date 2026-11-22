@@ -16,7 +16,7 @@ class QSplitter;
 class QWebEngineProfile;
 class QWebEngineView;
 
-namespace dmu::privacy { class CosmeticFilters; }
+namespace dmu::privacy { class CosmeticFilters; class SafeBrowsing; }
 
 namespace dmu {
 
@@ -31,6 +31,7 @@ struct TabServices {
     PermissionPrompter *prompter{};
     privacy::PrivacyStatsStore *stats{};
     const privacy::CosmeticFilters *cosmetic{};
+    const privacy::SafeBrowsing *safety{};
     BrowserPage::WindowFactory windowFactory;
     bool devToolsAllowed{true};
 };
