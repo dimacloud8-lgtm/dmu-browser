@@ -2,10 +2,16 @@
 #include "browser_page.h"
 
 #include "core/url_utils.h"
+#include "privacy/cosmetic_filters.h"
 #include "privacy/site_utils.h"
 #include "privacy/stats_store.h"
 
 #include <QDesktopServices>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
+#include <QWebEngineScript>
+#include <QWebEngineScriptCollection>
 #include <QMessageBox>
 #include <QTimer>
 
@@ -124,7 +130,32 @@ bool BrowserPage::acceptNavigationRequest(const QUrl &url, NavigationType type,
         QTimer::singleShot(0, this, [this, url] { showInternalHtml(blockedPageHtml(url)); });
         return false;
     }
+    applyCosmetic(url);
     return true;
+}
+
+// Replaces the user script that hides ads for the site about to load. The style element is added as soon as the
+// document exists (before the first paint), so the hidden elements never flash.
+void BrowserPage::applyCosmetic(const QUrl &url)
+{
+    static const QString name = QStringLiteral("dmu-cosmetic");
+    const auto old = scripts().find(name);
+    for (const QWebEngineScript &script : old) scripts().remove(script);
+    if (!cosmetic_ || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))) return;
+    const QString css = cosmetic_->cssFor(url.host());
+    if (css.isEmpty()) return;
+    const QString literal = QString::fromUtf8(QJsonDocument(QJsonArray{css}).toJson(QJsonDocument::Compact));  // ["..."]
+    QWebEngineScript script;
+    script.setName(name);
+    script.setInjectionPoint(QWebEngineScript::DocumentCreation);
+    script.setWorldId(QWebEngineScript::ApplicationWorld);
+    script.setRunsOnSubFrames(false);
+    script.setSourceCode(QStringLiteral(
+        "(function(){var css=%1[0];function put(){var r=document.head||document.documentElement;"
+        "if(!r)return false;var s=document.createElement('style');s.textContent=css;r.appendChild(s);return true}"
+        "if(!put()){var o=new MutationObserver(function(){if(put())o.disconnect()});"
+        "o.observe(document,{childList:true,subtree:true})}})();").arg(literal));
+    scripts().insert(script);
 }
 
 } // namespace dmu

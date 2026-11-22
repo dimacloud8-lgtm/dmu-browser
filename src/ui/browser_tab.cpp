@@ -73,6 +73,7 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     page_ = new BrowserPage(services.profile, services.policy, view_);
     page_->setWindowFactory(services.windowFactory);
     page_->setStatsStore(services.stats);
+    page_->setCosmeticFilters(services.cosmetic);
     view_->setPage(page_);
     contentSplitter_->addWidget(view_);
     layout->addWidget(splitter_, 1);

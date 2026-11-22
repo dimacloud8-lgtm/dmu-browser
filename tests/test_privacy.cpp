@@ -1,4 +1,5 @@
 #include "data/permission_store.h"
+#include "privacy/cosmetic_filters.h"
 #include "privacy/password_audit.h"
 #include "privacy/permission_ledger.h"
 #include "privacy/privacy_score.h"
@@ -232,6 +233,70 @@ private slots:
     }
 
     // Vector produced by the Python reference implementation (shared with the Kotlin tests).
+    void cosmeticGenericDomainAndExceptionRules()
+    {
+        CosmeticFilters f;
+        const int accepted = f.addList(QStringLiteral(
+            "! comment\n[Adblock Plus 2.0]\n"
+            "##.ad-banner\n"
+            "example.com##div.promo\n"
+            "example.com,~shop.example.com##.sponsored\n"
+            "other.org#@#.ad-banner\n"
+            "||tracker.net^\n"));
+        QCOMPARE(accepted, 4);  // network rules and comments are not cosmetic
+        QVERIFY(f.cssFor("news.com").contains(".ad-banner{display:none!important}"));
+        QVERIFY(!f.cssFor("news.com").contains("promo"));
+        const QString example = f.cssFor("www.example.com");  // subdomains of a listed domain match
+        QVERIFY(example.contains("div.promo{display:none!important}"));
+        QVERIFY(example.contains(".sponsored{"));
+        QVERIFY(example.contains(".ad-banner{"));
+        QVERIFY(!f.cssFor("shop.example.com").contains(".sponsored"));  // ~excluded subdomain
+        QVERIFY(f.cssFor("shop.example.com").contains("div.promo"));
+        QVERIFY(!f.cssFor("notexample.com").contains("promo"));        // not a suffix match on text
+        QVERIFY(!f.cssFor("other.org").contains(".ad-banner"));          // exception wins on that site
+        QVERIFY(f.cssFor("sub.other.org").isEmpty());
+        QVERIFY(f.cssFor("EXAMPLE.COM").contains("div.promo"));          // case-insensitive host
+    }
+
+    void cosmeticRejectsUnsafeAndProceduralSelectors()
+    {
+        const QStringList bad{
+            "}body{display:none", "a{color:red}", ".x;background:url(http://evil/)", "div:has-text(Ad)", "div:-abp-contains(x)",
+            "//div[@class]", "div:xpath(//a)", "a[href=\"x]", "div:not(.a", ".a)", "@import url(x)", ".a /* c */",
+            "x\\3a y", "script+js(aopr, x)", "", "<img src=x onerror=1>"};
+        for (const QString &selector : bad) {
+            QVERIFY2(!CosmeticFilters::isSafeSelector(selector), qPrintable(selector));
+        }
+        QVERIFY(CosmeticFilters::isSafeSelector("div[class*=\"ad-\"] > a:not(.keep)"));
+        QVERIFY(CosmeticFilters::isSafeSelector("#sidebar .widget:has(> .sponsored)"));
+        QVERIFY(!CosmeticFilters::isSafeSelector(QString(CosmeticFilters::MaxSelectorLength + 1, 'a')));
+        CosmeticFilters f;
+        QCOMPARE(f.addList("##}body{display:none\nexample.com##.ok\n*.bad.com##.x\n/re/.com##.y\n##div:has-text(x)\n"), 1);
+        QCOMPARE(f.cssFor("example.com"), QStringLiteral(".ok{display:none!important}"));
+    }
+
+    void cosmeticSaveLoadAndLimits()
+    {
+        QTemporaryDir dir;
+        CosmeticFilters f;
+        f.addList("##.a\nexample.com,~x.example.com##.b\ny.org#@#.a\n##.a\n");  // duplicate is stored once
+        QCOMPARE(f.ruleCount(), 3);
+        const QString path = dir.filePath("cosmetic.txt");
+        QVERIFY(f.saveToFile(path));
+        CosmeticFilters g;
+        QVERIFY(g.loadFromFile(path));
+        QCOMPARE(g.ruleCount(), 3);
+        QCOMPARE(g.cssFor("example.com"), f.cssFor("example.com"));
+        QCOMPARE(g.cssFor("y.org"), f.cssFor("y.org"));
+        QVERIFY(!g.loadFromFile(dir.filePath("missing.txt")));
+        // the page is never flooded: the number of selectors is capped
+        QString many;
+        for (int i = 0; i < CosmeticFilters::MaxSelectorsPerPage + 500; ++i) many += QStringLiteral("##.c%1\n").arg(i);
+        CosmeticFilters big;
+        QVERIFY(big.addList(many) > CosmeticFilters::MaxSelectorsPerPage);
+        QCOMPARE(big.cssFor("a.com").count("{display:none!important}"), CosmeticFilters::MaxSelectorsPerPage);
+    }
+
     void vaultImportsPythonVector()
     {
         const QByteArray vector =

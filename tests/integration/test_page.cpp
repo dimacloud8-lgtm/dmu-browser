@@ -7,6 +7,7 @@
 #include "ui/cookies_dialog.h"
 #include "ui/page_capture.h"
 #include "ui/split_pane.h"
+#include "privacy/cosmetic_filters.h"
 #include "ui/browser_page.h"
 #include "ui/start_page.h"
 
@@ -144,6 +145,47 @@ private slots:
 
         QCOMPARE(titleFor(QString("http://127.0.0.1/*")), QString("injected"));
         QCOMPARE(titleFor(QString("https://other.example/*")), QString("orig"));
+    }
+
+    // End-to-end: element-hiding filters hide matching elements of the page about to load, only on matching hosts.
+    void cosmeticFiltersHideElementsBeforeFirstPaint()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    socket->readAll();
+                    const QByteArray body = "<html><head><title>t</title></head><body>"
+                                            "<div id='ad' class='ad-banner'>AD</div><p id='keep'>text</p></body></html>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: "
+                                  + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        const auto displayOf = [&](const QString &rules, const QString &id) {
+            privacy::CosmeticFilters filters;
+            filters.addList(rules);
+            QWebEngineProfile profile;
+            BrowserPage page(&profile, nullptr, nullptr);
+            page.setCosmeticFilters(&filters);
+            QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+            page.load(QUrl(QString("http://127.0.0.1:%1/").arg(server.serverPort())));
+            loaded.wait(10000);
+            QString result;
+            QEventLoop loop;
+            page.runJavaScript(QString("getComputedStyle(document.getElementById('%1')).display").arg(id),
+                               [&](const QVariant &value) { result = value.toString(); loop.quit(); });
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            loop.exec();
+            return result;
+        };
+        QCOMPARE(displayOf("127.0.0.1##.ad-banner", "ad"), QString("none"));
+        QCOMPARE(displayOf("127.0.0.1##.ad-banner", "keep"), QString("block"));
+        QCOMPARE(displayOf("other.example##.ad-banner", "ad"), QString("block"));      // another host: untouched
+        QCOMPARE(displayOf("##.ad-banner\n127.0.0.1#@#.ad-banner", "ad"), QString("block"));  // exception
     }
 
     // The "open over HTTP" offer relies on telling connection failures from HTTP errors.

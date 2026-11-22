@@ -1,5 +1,6 @@
 #pragma once
 
+#include "privacy/cosmetic_filters.h"
 #include "core/launch_options.h"
 #include "core/policy.h"
 #include "core/settings.h"
@@ -202,6 +203,7 @@ private:
 
     QWebEngineProfile *profile_{};
     FilterInterceptor *filter_{};
+    privacy::CosmeticFilters cosmetic_;  // element-hiding rules imported with the filter lists
     DownloadManager *downloads_{};
     PermissionPrompter *prompter_{};
     UrlRecordStore *bookmarks_{};

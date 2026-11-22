@@ -8,6 +8,8 @@
 
 namespace dmu::privacy { class PrivacyStatsStore; }
 
+namespace dmu::privacy { class CosmeticFilters; }
+
 namespace dmu {
 
 class BrowserPage final : public QWebEnginePage
@@ -27,6 +29,9 @@ public:
     static void setOfflineDirectory(const QString &path);
     static bool isOfflineCopy(const QUrl &url);
 
+    // Element-hiding filters; the CSS for the host of every main-frame navigation is injected before the page renders.
+    void setCosmeticFilters(const privacy::CosmeticFilters *filters) { cosmetic_ = filters; }
+
     // Loads trusted, app-generated HTML (start page, block page).
     void showInternalHtml(const QString &html);
 
@@ -41,6 +46,8 @@ protected:
                                   const QString &sourceId) override;
 
 private:
+    void applyCosmetic(const QUrl &url);
+    const privacy::CosmeticFilters *cosmetic_{nullptr};
     bool allowPopup();
 
     const Policy *policy_;

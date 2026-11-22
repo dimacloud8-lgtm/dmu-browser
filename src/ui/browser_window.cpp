@@ -321,6 +321,7 @@ void BrowserWindow::setupProfile()
                                     policy_.blockedDomains, this);
     filter_->setStatsStore(privacyStats_);
     profile_->setUrlRequestInterceptor(filter_);
+    cosmetic_.loadFromFile(dataRoot_ + QStringLiteral("/filters/cosmetic.txt"));
 
     auto flag = blockThirdPartyCookies_;
     privacy::PrivacyStatsStore *stats = privacyStats_;
@@ -681,6 +682,7 @@ BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startP
     services.policy = &policy_;
     services.prompter = prompter_;
     services.stats = privacyStats_;
+    services.cosmetic = &cosmetic_;
     services.devToolsAllowed = policy_.allowDevTools;
     services.windowFactory = [this](QWebEnginePage::WebWindowType type) -> QWebEnginePage * {
         BrowserTab *tab = openTab(QUrl(), type == QWebEnginePage::WebBrowserBackgroundTab, false);
@@ -1259,7 +1261,7 @@ void BrowserWindow::importFilterList()
 {
     const QString path = QFileDialog::getOpenFileName(
         this, QStringLiteral("Імпорт списку блокування"), {},
-        QStringLiteral("Списки доменів (*.txt *.list);;Усі файли (*.*)"));
+        QStringLiteral("Списки фільтрів (*.txt *.list);;Усі файли (*.*)"));
     if (path.isEmpty()) return;
 
     QMessageBox choice(QMessageBox::Question, QStringLiteral("DMU Filters"),
@@ -1271,16 +1273,30 @@ void BrowserWindow::importFilterList()
     choice.exec();
     if (choice.clickedButton() != merge && choice.clickedButton() != replace) return;
 
-    QString error;
     const auto mode = choice.clickedButton() == merge
         ? FilterInterceptor::ImportMode::Merge : FilterInterceptor::ImportMode::Replace;
-    if (!filter_->importList(path, mode, &error)) {
+
+    // One file may hold domains (||host^), element-hiding rules (##) or both. Hiding rules are parsed first into a
+    // separate set, so a failed import changes nothing.
+    privacy::CosmeticFilters parsed;
+    QFile listFile(path);
+    if (listFile.open(QIODevice::ReadOnly) && listFile.size() <= 8 * 1024 * 1024) {
+        parsed.addList(QString::fromUtf8(listFile.readAll()));
+    }
+    QString error;
+    const bool hostsImported = filter_->importList(path, mode, &error);
+    if (!hostsImported && parsed.ruleCount() == 0) {
         QMessageBox::warning(this, QStringLiteral("DMU Filters"),
                              QStringLiteral("Список не імпортовано: ") + error);
         return;
     }
-    statusBar()->showMessage(QStringLiteral("Фільтр оновлено: %1 доменів")
-                                 .arg(filter_->blockedHostCount()), StatusTimeoutMs);
+    if (parsed.ruleCount() > 0) {
+        if (mode == FilterInterceptor::ImportMode::Replace) cosmetic_.clear();
+        cosmetic_.addList(parsed.toText());
+        if (!options_.isEphemeral()) cosmetic_.saveToFile(dataRoot_ + QStringLiteral("/filters/cosmetic.txt"));
+    }
+    statusBar()->showMessage(QStringLiteral("Фільтр оновлено: %1 доменів, %2 правил приховування реклами")
+                                 .arg(filter_->blockedHostCount()).arg(cosmetic_.ruleCount()), StatusTimeoutMs);
 }
 
 void BrowserWindow::openSettings()
