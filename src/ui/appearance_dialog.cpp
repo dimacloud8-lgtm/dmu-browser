@@ -17,6 +17,9 @@
 #include <QIcon>
 #include <QPixmap>
 #include <QScrollArea>
+#include <algorithm>
+#include <QScreen>
+#include <QGuiApplication>
 #include <QFileInfo>
 #include <QPushButton>
 #include <QRadioButton>
@@ -34,7 +37,22 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
 {
     setWindowTitle(QStringLiteral("Оформлення"));
     libraryDir_ = QFileInfo(destination_).absolutePath() + QStringLiteral("/library");
-    auto *layout = new QVBoxLayout(this);
+    // Content scrolls (the dialog is taller than many screens); the buttons stay visible at the bottom.
+    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    setWindowFlag(Qt::WindowMinMaxButtonsHint, true);
+    setSizeGripEnabled(true);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(8, 8, 8, 8);
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *body = new QWidget(scroll);
+    auto *layout = new QVBoxLayout(body);
+    layout->setContentsMargins(4, 4, 8, 4);
+    layout->setSpacing(8);
+    scroll->setWidget(body);
+    outer->addWidget(scroll, 1);
 
     // --- overall appearance
     auto *modeBox = new QGroupBox(QStringLiteral("Загальний вигляд"), this);
@@ -156,7 +174,7 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
     layout->addWidget(imageBox);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    layout->addWidget(buttons);
+    outer->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(this, &QDialog::rejected, this, [this] { if (preview_) preview_(original_); });
@@ -195,6 +213,11 @@ AppearanceDialog::AppearanceDialog(const Settings &current, QString backgroundDe
     }
     refreshBackgrounds();
     syncControls();
+
+    // Fit the screen: as much as the content needs, but not more than 85 % of the usable area.
+    const QRect area = (parent ? parent->screen() : QGuiApplication::primaryScreen())->availableGeometry();
+    resize(std::min(640, area.width() * 85 / 100), std::min(body->sizeHint().height() + 70, area.height() * 85 / 100));
+    setMinimumSize(std::min(420, area.width()), std::min(300, area.height()));
 }
 
 void AppearanceDialog::setAccent(const QColor &color)

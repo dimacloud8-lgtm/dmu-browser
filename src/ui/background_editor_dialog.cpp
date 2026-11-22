@@ -5,6 +5,8 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFile>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QImage>
@@ -33,7 +35,7 @@ class BackgroundPreview final : public QWidget
 public:
     explicit BackgroundPreview(QWidget *parent = nullptr) : QWidget(parent)
     {
-        setMinimumSize(480, 300);
+        setMinimumSize(320, 200);
         setCursor(Qt::OpenHandCursor);
         setToolTip(QStringLiteral("Перетягніть, щоб зсунути; коліщатко — масштаб"));
     }
@@ -116,7 +118,11 @@ BackgroundEditorDialog::BackgroundEditorDialog(const Settings &current, QString 
     : QDialog(parent), settings_(current), libraryDir_(std::move(libraryDir))
 {
     setWindowTitle(QStringLiteral("Редактор фону"));
+    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    setWindowFlag(Qt::WindowMinMaxButtonsHint, true);
+    setSizeGripEnabled(true);
     auto *layout = new QVBoxLayout(this);
+    layout->setSpacing(6);
 
     preview_ = new BackgroundPreview(this);
     layout->addWidget(preview_, 1);
@@ -177,6 +183,8 @@ BackgroundEditorDialog::BackgroundEditorDialog(const Settings &current, QString 
 
     loadSource();
     syncControls();
+    const QRect area = (parent ? parent->screen() : QGuiApplication::primaryScreen())->availableGeometry();
+    resize(std::min(640, area.width() * 85 / 100), std::min(640, area.height() * 85 / 100));
 }
 
 void BackgroundEditorDialog::loadSource()

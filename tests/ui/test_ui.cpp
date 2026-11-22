@@ -16,6 +16,10 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QScreen>
+#include <QDialogButtonBox>
+#include <QScrollBar>
+#include <QScrollArea>
 #include <QAbstractButton>
 #include <QDateTime>
 #include <QFile>
@@ -294,6 +298,31 @@ private slots:
         QVERIFY(tiny.contains(initialWindowRect(tiny)));
         const QRect secondScreen(1920, 0, 1366, 728);
         QVERIFY(secondScreen.contains(initialWindowRect(secondScreen)));
+    }
+
+    void appearanceDialogFitsSmallScreensAndScrolls()
+    {
+        QTemporaryDir dir;
+        Settings s;
+        AppearanceDialog dialog(s, dir.filePath("theme/background.jpg"), [](const Settings &) {});
+        const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
+        QVERIFY(dialog.height() <= area.height() * 85 / 100);
+        QVERIFY(dialog.width() <= area.width());
+        QVERIFY(dialog.windowFlags().testFlag(Qt::WindowMaximizeButtonHint));
+        QVERIFY(dialog.windowFlags().testFlag(Qt::WindowMinimizeButtonHint));
+        QVERIFY(dialog.isSizeGripEnabled());
+        QVERIFY(dialog.minimumHeight() <= 300);  // can be made small, the content scrolls
+        auto *scroll = dialog.findChild<QScrollArea *>();
+        QVERIFY(scroll);
+        QVERIFY(scroll->widgetResizable());
+        // buttons are outside the scrolled area
+        auto *buttons = dialog.findChild<QDialogButtonBox *>();
+        QVERIFY(buttons);
+        QVERIFY(!scroll->widget()->isAncestorOf(buttons));
+        dialog.resize(430, 320);
+        dialog.show();
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->verticalScrollBar()->maximum() > 0);  // content taller than the window: scrollable
     }
 
     void renderBackgroundFollowsCssRules()
