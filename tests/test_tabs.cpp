@@ -1,3 +1,4 @@
+#include "tabs/auto_group.h"
 #include "tabs/offline_catalog.h"
 #include "tabs/split_layout.h"
 #include "tabs/tab_groups.h"
@@ -73,6 +74,96 @@ private slots:
         Workspace extra;
         extra.id = s.newId();
         QVERIFY(!s.save(extra));
+    }
+
+    void sessionFileRoundTripKeepsEverything()
+    {
+        Workspace session;
+        session.name = "Робота";
+        session.updatedAt = 1234567;
+        session.groups = {{"Новини", 2, "media"}, {"Код", 5, ""}};
+        session.tabs = {{"https://a.example/", "A", 0, true}, {"https://b.example/x?y=1", "B", 1, false},
+                        {"https://c.example/", "C", -1, false}};
+        session.selected = 1;
+        const auto back = sessionFileFromJson(sessionFileToJson(session));
+        QVERIFY(back);
+        QCOMPARE(back->name, session.name);
+        QCOMPARE(back->updatedAt, qint64(1234567));
+        QCOMPARE(back->groups.size(), 2);
+        QCOMPARE(back->groups[0].name, QString("Новини"));
+        QCOMPARE(back->groups[1].color, 5);
+        QCOMPARE(back->tabs.size(), 3);
+        QCOMPARE(back->tabs[0].pinned, true);
+        QCOMPARE(back->tabs[1].group, 1);
+        QCOMPARE(back->tabs[2].group, -1);
+        QCOMPARE(back->selected, 1);
+        // pinned survives the normal workspace store as well
+        WorkspaceStore store;
+        session.id = "w1";
+        store.save(session);
+        QCOMPARE(WorkspaceStore::fromJson(store.toJson()).get("w1")->tabs[0].pinned, true);
+    }
+
+    void sessionFileRejectsAndSanitisesInput()
+    {
+        const auto tab = [](const QString &url, const QString &title = {}, int group = -1) {
+            return QJsonObject{{"url", url}, {"title", title}, {"group", group}};
+        };
+        const auto file = [](const QString &format, int version, const QJsonArray &tabs, const QJsonArray &groups = {},
+                             int selected = 0) {
+            return QJsonDocument(QJsonObject{{"format", format}, {"v", version}, {"tabs", tabs}, {"groups", groups},
+                                             {"selected", selected}}).toJson();
+        };
+        QVERIFY(!sessionFileFromJson("not json"));
+        QVERIFY(!sessionFileFromJson(file("other", 1, {tab("https://a.example/")})));
+        QVERIFY(!sessionFileFromJson(file("dmu-session", 2, {tab("https://a.example/")})));
+        QVERIFY(!sessionFileFromJson(file("dmu-session", 1, {})));
+        const auto s = sessionFileFromJson(file(
+            "dmu-session", 1,
+            {tab("javascript:alert(1)"), tab("file:///etc/passwd"), tab("about:blank"), tab("https://ok.example/", "T", 7),
+             tab("http://ok2.example/", {}, 0)},
+            {QJsonObject{{"name", "  spaced   out  "}, {"color", -3}}}, 99));
+        QVERIFY(s);
+        QCOMPARE(s->tabs.size(), 2);                       // only web pages survive
+        QCOMPARE(s->tabs[0].group, -1);                    // group index out of range
+        QCOMPARE(s->tabs[1].group, 0);
+        QCOMPARE(s->selected, 1);                          // clamped
+        QCOMPARE(s->groups[0].name, QString("spaced out"));
+        QVERIFY(s->groups[0].color >= 0 && s->groups[0].color < PaletteSize);
+        // size limits
+        QJsonArray many;
+        for (int i = 0; i < MaxSessionTabs + 50; ++i) many.append(tab(QString("https://h%1.example/").arg(i)));
+        QCOMPARE(sessionFileFromJson(file("dmu-session", 1, many))->tabs.size(), MaxSessionTabs);
+    }
+
+    void autoGroupByTopicAndSite()
+    {
+        const auto tab = [](const char *url) { return AutoGroupTab{QUrl(QString::fromLatin1(url)), {}}; };
+        const QList<AutoGroupTab> tabs{
+            tab("https://www.youtube.com/watch?v=1"), tab("https://github.com/a/b"), tab("https://twitch.tv/x"),
+            tab("https://stackoverflow.com/q/1"), tab("https://example.org/one"), tab("https://news.example.org/two"),
+            tab("https://lonely.example/"), tab("about:blank"), tab("https://olx.ua/d/1")};
+        const auto groups = suggestGroups(tabs);
+        QCOMPARE(groups.size(), 3);
+        QCOMPARE(groups[0].name, QString("Відео"));            // youtube + twitch
+        QCOMPARE(groups[0].tabs, (QList<int>{0, 2}));
+        QCOMPARE(groups[1].name, QString("Розробка"));          // github + stackoverflow
+        QCOMPARE(groups[1].tabs, (QList<int>{1, 3}));
+        QCOMPARE(groups[2].name, QString("example.org"));       // unknown site: one group per site
+        QVERIFY(groups[2].category.isEmpty());
+        QCOMPARE(groups[2].tabs, (QList<int>{4, 5}));
+        QCOMPARE(groups[0].color, 0);
+        QCOMPARE(groups[1].color, 1);
+        // single tabs, internal pages and non-web URLs stay out; a lower minimum groups pairs of one
+        QVERIFY(!suggestGroups(tabs, 5).size());
+        QCOMPARE(suggestGroups({tab("https://a.example/")}, 1).size(), 0);  // never fewer than two
+        // sub-domain entries and registrable domains of one topic mix
+        const auto mail = suggestGroups({tab("https://mail.google.com/"), tab("https://docs.google.com/d/1"), tab("https://notion.so/p")});
+        QCOMPARE(mail.size(), 1);
+        QCOMPARE(mail[0].name, QString("Пошта й документи"));
+        QCOMPARE(mail[0].tabs.size(), 3);
+        QCOMPARE(topicOfSite("youtube.com"), QString("Відео"));
+        QVERIFY(topicOfSite("unknown.example").isEmpty());
     }
 
     void splitLayout()

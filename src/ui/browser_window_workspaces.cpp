@@ -7,6 +7,7 @@
 #include "core/json_io.h"
 #include "net/download_manager.h"
 #include "privacy/site_utils.h"
+#include "tabs/auto_group.h"
 
 #include <QColor>
 #include <QCursor>
@@ -19,6 +20,9 @@
 #include <QLineEdit>
 #include <QPalette>
 #include <QPixmap>
+#include <QFileDialog>
+#include <QSaveFile>
+#include <QMessageBox>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMenu>
@@ -224,7 +228,7 @@ tabs::Workspace BrowserWindow::snapshotWorkspace(const QString &id, const QStrin
             ws.groups.append({g.name, g.color, g.category});
         }
         if (i == tabs_->currentIndex()) ws.selected = int(ws.tabs.size());
-        ws.tabs.append({url, tab->title(), gid == tabs::NoGroup ? -1 : int(usedIds.indexOf(gid))});
+        ws.tabs.append({url, tab->title(), gid == tabs::NoGroup ? -1 : int(usedIds.indexOf(gid)), tab->isPinned()});
     }
     return ws;
 }
@@ -263,6 +267,7 @@ void BrowserWindow::switchWorkspace(const QString &id)
         BrowserTab *tab = openTab(QUrl(), true, false);
         if (!tab) continue;
         tab->setDeferredUrl(QUrl(t.url));
+        if (t.pinned) tab->setPinned(true);
         tab->setProperty(GroupProperty, t.group >= 0 && t.group < ids.size() ? ids.at(t.group) : tabs::NoGroup);
         refreshTabLabel(tab);
         applyGroupStyle(tab);
@@ -280,6 +285,122 @@ void BrowserWindow::switchWorkspace(const QString &id)
     workspaces_.setActive(id);
     persistWorkspaces();
     scheduleSessionSave();
+}
+
+// ---------------------------------------------------------------- automatic grouping
+
+// Groups the tabs that have no group yet by topic (video, social networks, development …) or by site.
+void BrowserWindow::autoGroupTabs()
+{
+    QList<tabs::AutoGroupTab> candidates;
+    QList<BrowserTab *> owners;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        BrowserTab *tab = tabAt(i);
+        if (!tab || tab->isInternal() || groups_.get(groupOf(tab))) continue;
+        candidates.append({tab->url(), tab->title()});
+        owners.append(tab);
+    }
+    const QList<tabs::AutoGroupSuggestion> suggestions = tabs::suggestGroups(candidates);
+    int grouped = 0;
+    for (const tabs::AutoGroupSuggestion &suggestion : suggestions) {
+        // a group of the same name is reused instead of creating a duplicate
+        int groupId = tabs::NoGroup;
+        for (const tabs::TabGroup &existing : groups_.groups()) {
+            if (existing.name == suggestion.name) groupId = existing.id;
+        }
+        if (groupId == tabs::NoGroup) {
+            const auto created = groups_.create(suggestion.name, suggestion.color, suggestion.category);
+            if (!created) continue;  // group limit
+            groupId = created->id;
+        }
+        for (const int index : suggestion.tabs) {
+            BrowserTab *tab = owners.at(index);
+            tab->setProperty(GroupProperty, groupId);
+            applyGroupStyle(tab);
+            ++grouped;
+        }
+    }
+    scheduleSessionSave();
+    statusBar()->showMessage(grouped > 0
+        ? QStringLiteral("Згруповано вкладок: %1 (груп: %2)").arg(grouped).arg(suggestions.size())
+        : QStringLiteral("Немає вкладок, які можна згрупувати за темою"), StatusMs);
+}
+
+// ---------------------------------------------------------------- whole session in one file
+
+void BrowserWindow::saveSessionToFile()
+{
+    tabs::Workspace session = snapshotWorkspace(QString(), QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")), 0);
+    if (session.tabs.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("Немає вебсторінок для збереження"), StatusMs);
+        return;
+    }
+    const QString suggested = QStringLiteral("dmu-session-%1.dmusession")
+                                  .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmm")));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Зберегти сесію"), suggested,
+                                                      QStringLiteral("Сесія DMU (*.dmusession);;Усі файли (*.*)"));
+    if (path.isEmpty()) return;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(tabs::sessionFileToJson(session)) < 0 || !file.commit()) {
+        QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Не вдалося записати файл сесії."));
+        return;
+    }
+    statusBar()->showMessage(QStringLiteral("Сесію збережено: %1 вкладок, %2 груп").arg(session.tabs.size()).arg(session.groups.size()),
+                             StatusMs);
+}
+
+// Opens the tabs of a session file next to the current ones (nothing is closed); pages load when first shown.
+void BrowserWindow::openSessionFromFile()
+{
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Відкрити сесію"), {},
+                                                      QStringLiteral("Сесія DMU (*.dmusession);;Усі файли (*.*)"));
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024 * 1024) {
+        QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Файл сесії не вдалося прочитати."));
+        return;
+    }
+    const auto session = tabs::sessionFileFromJson(file.readAll());
+    if (!session) {
+        QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Це не файл сесії DMU або він пошкоджений."));
+        return;
+    }
+    constexpr int MaximumTabs = 60;  // same limit as when opening tabs in browser_window.cpp
+    const int room = qMax(0, MaximumTabs - static_cast<int>(tabs_->count()));
+    const int toOpen = qMin(static_cast<int>(session->tabs.size()), room);
+    if (toOpen == 0) {
+        QMessageBox::information(this, QStringLiteral("DMU"), QStringLiteral("Досягнуто ліміт відкритих вкладок."));
+        return;
+    }
+    if (toOpen > 20 && QMessageBox::question(this, QStringLiteral("DMU"),
+            QStringLiteral("Відкрити %1 вкладок із файлу?").arg(toOpen)) != QMessageBox::Yes) {
+        return;
+    }
+    QList<int> ids;
+    for (const tabs::SavedGroup &g : session->groups) {
+        const auto created = groups_.create(g.name, g.color, g.category);
+        ids.append(created ? created->id : tabs::NoGroup);
+    }
+    BrowserTab *selected = nullptr;
+    for (int i = 0; i < toOpen; ++i) {
+        const tabs::SavedTab &t = session->tabs.at(i);
+        BrowserTab *tab = openTab(QUrl(), true, false);
+        if (!tab) break;
+        tab->setDeferredUrl(QUrl(t.url));
+        if (t.pinned) tab->setPinned(true);
+        tab->setProperty(GroupProperty, t.group >= 0 && t.group < ids.size() ? ids.at(t.group) : tabs::NoGroup);
+        refreshTabLabel(tab);
+        applyGroupStyle(tab);
+        if (i == session->selected) selected = tab;
+    }
+    if (selected) {
+        tabs_->setCurrentIndex(tabs_->indexOf(selected));
+        activateCurrentTab();
+    }
+    scheduleSessionSave();
+    statusBar()->showMessage(toOpen < session->tabs.size()
+        ? QStringLiteral("Відкрито %1 з %2 вкладок (ліміт вкладок)").arg(toOpen).arg(session->tabs.size())
+        : QStringLiteral("Відкрито вкладок: %1").arg(toOpen), StatusMs);
 }
 
 void BrowserWindow::showWorkspacesMenu()

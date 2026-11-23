@@ -99,6 +99,9 @@ private:
     void applyGroupStyle(BrowserTab *tab);
     void addGroupMenu(QMenu *menu, BrowserTab *tab);
     void showWorkspacesMenu();
+    void autoGroupTabs();
+    void saveSessionToFile();
+    void openSessionFromFile();
 
     // Smart Video Player (browser_window_video.cpp)
     void applyVideoScript();

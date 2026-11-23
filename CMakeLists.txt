@@ -51,6 +51,7 @@ set(DMU_CORE_SOURCES
     src/privacy/vault_crypto.cpp
     src/privacy/stats_store.cpp
     src/tabs/tab_groups.cpp
+    src/tabs/auto_group.cpp
     src/tabs/offline_catalog.cpp
     src/security/ai_key_store.cpp
     src/security/dpapi.cpp

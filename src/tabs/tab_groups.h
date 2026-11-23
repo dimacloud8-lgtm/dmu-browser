@@ -52,6 +52,7 @@ struct SavedTab {
     QString url;
     QString title;
     int group{-1}; // index into Workspace::groups or -1
+    bool pinned{false};
 };
 
 struct SavedGroup {
@@ -69,6 +70,13 @@ struct Workspace {
     int selected{0};
     qint64 updatedAt{0};
 };
+
+// Whole session in one file ("dmu-session", v1): the tabs in order with titles, groups with colours, pinned tabs and
+// the selected tab. Only web pages are kept; everything read from the file is validated.
+constexpr int MaxSessionTabs = 500;
+constexpr int MaxSessionGroups = 100;
+QByteArray sessionFileToJson(const Workspace &session);
+std::optional<Workspace> sessionFileFromJson(const QByteArray &data);
 
 constexpr int MaxWorkspaces = 30;
 constexpr int MaxWorkspaceTabs = 100;

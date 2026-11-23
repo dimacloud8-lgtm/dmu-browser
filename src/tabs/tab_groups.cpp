@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 #include <QDateTime>
 #include <algorithm>
 
@@ -194,7 +195,8 @@ QJsonDocument WorkspaceStore::toJson() const
             groups.append(QJsonObject{{"name", g.name}, {"color", g.color}, {"category", g.category}});
         QJsonArray tabs;
         for (const SavedTab &t : w.tabs)
-            tabs.append(QJsonObject{{"url", t.url}, {"title", t.title}, {"group", t.group}});
+            tabs.append(t.pinned ? QJsonObject{{"url", t.url}, {"title", t.title}, {"group", t.group}, {"pinned", true}}
+                                 : QJsonObject{{"url", t.url}, {"title", t.title}, {"group", t.group}});
         items.append(QJsonObject{{"id", w.id}, {"name", w.name}, {"color", w.color}, {"selected", w.selected},
                                  {"updatedAt", w.updatedAt}, {"groups", groups}, {"tabs", tabs}});
     }
@@ -218,7 +220,7 @@ WorkspaceStore WorkspaceStore::fromJson(const QJsonDocument &document)
         for (const QJsonValue &tv : o["tabs"].toArray()) {
             const QJsonObject to = tv.toObject();
             if (isSavable(to["url"].toString()))
-                w.tabs.append({to["url"].toString(), to["title"].toString(), to["group"].toInt(-1)});
+                w.tabs.append({to["url"].toString(), to["title"].toString(), to["group"].toInt(-1), to["pinned"].toBool()});
         }
         w.name = o["name"].toString();
         w.color = o["color"].toInt();
@@ -229,6 +231,50 @@ WorkspaceStore WorkspaceStore::fromJson(const QJsonDocument &document)
     }
     store.setActive(root["active"].toString());
     return store;
+}
+
+
+QByteArray sessionFileToJson(const Workspace &session)
+{
+    QJsonArray groups;
+    for (const SavedGroup &g : session.groups)
+        groups.append(QJsonObject{{"name", g.name}, {"color", g.color}, {"category", g.category}});
+    QJsonArray tabs;
+    for (const SavedTab &t : session.tabs)
+        tabs.append(QJsonObject{{"url", t.url}, {"title", t.title}, {"group", t.group}, {"pinned", t.pinned}});
+    return QJsonDocument(QJsonObject{{"format", "dmu-session"}, {"v", 1}, {"name", session.name},
+                                     {"savedAt", session.updatedAt}, {"selected", session.selected},
+                                     {"groups", groups}, {"tabs", tabs}}).toJson(QJsonDocument::Indented);
+}
+
+std::optional<Workspace> sessionFileFromJson(const QByteArray &data)
+{
+    const QJsonDocument document = QJsonDocument::fromJson(data);
+    if (!document.isObject()) return std::nullopt;
+    const QJsonObject root = document.object();
+    if (root["format"].toString() != QLatin1String("dmu-session") || root["v"].toInt() != 1) return std::nullopt;
+
+    Workspace session;
+    session.name = cleanLabel(root["name"].toString(), 60);
+    session.updatedAt = root["savedAt"].toInteger();
+    for (const QJsonValue &gv : root["groups"].toArray()) {
+        if (session.groups.size() >= MaxSessionGroups) break;
+        const QJsonObject go = gv.toObject();
+        session.groups.append({cleanLabel(go["name"].toString(), 40), paletteIndex(go["color"].toInt()),
+                               cleanLabel(go["category"].toString(), 40)});
+    }
+    for (const QJsonValue &tv : root["tabs"].toArray()) {
+        if (session.tabs.size() >= MaxSessionTabs) break;
+        const QJsonObject to = tv.toObject();
+        const QString url = to["url"].toString();
+        if (!WorkspaceStore::isSavable(url) || !QUrl(url, QUrl::StrictMode).isValid()) continue;
+        const int group = to["group"].toInt(-1);
+        session.tabs.append({url, cleanLabel(to["title"].toString(), 200),
+                             group >= 0 && group < session.groups.size() ? group : -1, to["pinned"].toBool()});
+    }
+    if (session.tabs.isEmpty()) return std::nullopt;
+    session.selected = qBound(0, root["selected"].toInt(), static_cast<int>(session.tabs.size()) - 1);
+    return session;
 }
 
 } // namespace dmu::tabs

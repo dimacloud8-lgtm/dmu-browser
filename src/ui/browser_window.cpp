@@ -573,6 +573,7 @@ void BrowserWindow::setupActions()
     addTo(toolsMenu, createAction("Озвучити сторінку", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U), [this] { speechPanel_->toggle(currentTab()); }));
     buildVideoMenu(toolsMenu);
     addTo(toolsMenu, createAction("AI-асистент…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Y), [this] { showAssistant(); }))->setEnabled(!options_.tor);
+    addTo(toolsMenu, createAction("Згрупувати вкладки за темою", {}, [this] { autoGroupTabs(); }));
     addTo(toolsMenu, createAction("Пошук по вкладках…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A), [this] { searchTabs(); }));
     addTo(toolsMenu, createAction("QR-код…", {}, [this] { showQrDialog(); }));
 
@@ -584,6 +585,8 @@ void BrowserWindow::setupActions()
 
     QMenu *dataMenu = menu->addMenu(QStringLiteral("Дані та синхронізація"));
     addTo(dataMenu, createAction("Робочі простори…", QKeySequence(), [this] { showWorkspacesMenu(); }));
+    addTo(dataMenu, createAction("Зберегти сесію у файл…", {}, [this] { saveSessionToFile(); }));
+    addTo(dataMenu, createAction("Відкрити сесію з файлу…", {}, [this] { openSessionFromFile(); }));
     addTo(dataMenu, createAction("Хмарна синхронізація…", QKeySequence(), [this] { showSyncDialog(); }))->setEnabled(syncService_ != nullptr);
     addTo(dataMenu, createAction("Зберегти офлайн", {}, tab([this](BrowserTab *t) { saveOffline(t, false); })));
     addTo(dataMenu, createAction("Офлайн-сторінки…", {}, [this] { showOfflineMenu(); }));
