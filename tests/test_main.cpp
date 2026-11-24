@@ -8,6 +8,7 @@
 #include "extensions/extension.h"
 #include "extensions/extension_store.h"
 #include "core/launch_options.h"
+#include "core/reading_stats.h"
 #include "core/webapp.h"
 #include "core/policy.h"
 #include "core/settings.h"
@@ -1082,6 +1083,28 @@ private slots:
         QVERIFY(script.contains("$s.Arguments='--profile=app-x-1 --app=https://a.example/?q=1&r=2'"));
         QVERIFY(script.contains("$s.Description='it''s'"));
         QVERIFY(script.endsWith("$s.Save()"));
+    }
+
+    void readingStatsAndDurations()
+    {
+        using namespace reading;
+        QCOMPARE(statsFromCharacters(0).words, 0);
+        const auto small = statsFromCharacters(100);
+        QCOMPARE(small.words, 16);
+        QCOMPARE(small.readMinutes, 1);        // never "0 min"
+        QCOMPARE(small.listenMinutes, 1);
+        const auto article = statsFromCharacters(12400);  // ≈ 2000 words
+        QCOMPARE(article.words, 2000);
+        QCOMPARE(article.readMinutes, 12);                 // 2000 / 180
+        QCOMPARE(article.listenMinutes, 15);               // 2000 / 140
+        QCOMPARE(statsFromCharacters(12400, 2.0).listenMinutes, 8);   // twice as fast
+        QCOMPARE(statsFromCharacters(12400, 99.0).listenMinutes, statsFromCharacters(12400, 3.0).listenMinutes);  // clamped
+        QCOMPARE(statsFromCharacters(12400, -1.0).listenMinutes, statsFromCharacters(12400, 0.5).listenMinutes);
+        QCOMPARE(formatMinutes(0), QString("0 хв"));
+        QCOMPARE(formatMinutes(59), QString("59 хв"));
+        QCOMPARE(formatMinutes(60), QString("1 год"));
+        QCOMPARE(formatMinutes(65), QString("1 год 5 хв"));
+        QCOMPARE(formatMinutes(-5), QString("0 хв"));
     }
 
     void downloadSettingsDefaultsRoundTripAndClamping()

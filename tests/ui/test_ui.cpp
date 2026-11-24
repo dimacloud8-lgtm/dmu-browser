@@ -4,6 +4,7 @@
 #include "ui/appearance_dialog.h"
 #include "ui/background_editor_dialog.h"
 #include "ui/background_preview.h"
+#include "ui/reading_center.h"
 #include "ui/window_geometry.h"
 #include "data/permission_store.h"
 #include "ui/permissions_dialog.h"
@@ -17,6 +18,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QLabel>
 #include <QScreen>
 #include <QDialogButtonBox>
 #include <QScrollBar>
@@ -363,6 +365,44 @@ private slots:
         QCOMPARE(dialog.result().backgroundZoom, 100);
         QCOMPARE(dialog.result().backgroundPosX, 50);
         if (qEnvironmentVariableIsSet("DMU_SHOT")) dialog.grab().save(qEnvironmentVariable("DMU_SHOT"));
+    }
+
+    void readingCenterEmitsRequestsAndShowsState()
+    {
+        ReadingCenter center;
+        QVERIFY(!center.isVisible());  // hidden until the user opens it
+        QSignalSpy read(&center, &ReadingCenter::readRequested), listen(&center, &ReadingCenter::listenRequested),
+            summary(&center, &ReadingCenter::summaryRequested), offline(&center, &ReadingCenter::offlineRequested),
+            close(&center, &ReadingCenter::closeRequested);
+        const auto click = [&](const QString &text) {
+            for (auto *button : center.findChildren<QToolButton *>()) {
+                if (button->text().contains(text) && button->isEnabled()) { button->click(); return true; }
+            }
+            return false;
+        };
+        QVERIFY(click("Читати"));
+        QVERIFY(click("Слухати"));
+        QVERIFY(click("Підсумок"));
+        QVERIFY(click("Зберегти офлайн"));
+        QVERIFY(click("✕"));
+        QCOMPARE(read.count(), 1);
+        QCOMPARE(listen.count(), 1);
+        QCOMPARE(summary.count(), 1);
+        QCOMPARE(offline.count(), 1);
+        QCOMPARE(close.count(), 1);
+        center.setReaderActive(true);
+        QVERIFY(click("Вийти з читання"));
+        QCOMPARE(read.count(), 2);
+        center.setOfflineSaved(true);
+        QVERIFY(click("Збережено офлайн"));
+        center.setListenAvailable(false);
+        QVERIFY(!click("Слухати"));  // disabled without a synthesizer
+        center.setAiAvailable(false);
+        QVERIFY(!click("Підсумок"));
+        QCOMPARE(listen.count(), 1);
+        QCOMPARE(summary.count(), 1);
+        center.setInfo("≈ 100 слів");
+        QVERIFY(center.findChildren<QLabel *>().last()->text().contains("100"));
     }
 
     void renderBackgroundFollowsCssRules()

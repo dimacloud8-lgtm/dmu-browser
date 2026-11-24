@@ -42,7 +42,9 @@ set(DMU_CORE_SOURCES
     src/net/tor_manager.cpp
     src/privacy/site_utils.cpp
     src/core/webapp.cpp
+    src/core/reading_stats.cpp
     src/privacy/cosmetic_filters.cpp
+    src/privacy/forget_sites.cpp
     src/privacy/safe_browsing.cpp
     src/privacy/privacy_stats.cpp
     src/privacy/privacy_score.cpp
@@ -101,6 +103,7 @@ qt_add_executable(DMU
     src/security/password_vault.cpp
     src/ui/browser_page.cpp
     src/ui/appearance_dialog.cpp
+    src/ui/reading_center.cpp
     src/ui/window_geometry.cpp
     src/ui/background_editor_dialog.cpp
     src/ui/browser_tab.cpp

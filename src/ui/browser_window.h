@@ -1,6 +1,7 @@
 #pragma once
 
 #include "privacy/cosmetic_filters.h"
+#include "privacy/forget_sites.h"
 #include "privacy/safe_browsing.h"
 #include "core/launch_options.h"
 #include "core/policy.h"
@@ -42,6 +43,7 @@ namespace dmu {
 
 class BrowserTab;
 class CloudSyncDialog;
+class ReadingCenter;
 class SpeechPanel;
 class AssistantDialog;
 class DownloadManager;
@@ -185,6 +187,10 @@ private:
     void importFilterList();
     void importMaliciousList();
     void installAsApp();
+    void toggleForgetCurrentSite();
+    void toggleReadingCenter();
+    void refreshReadingCenter();
+    void forgetClosedSite(const QString &site);
     void toggleBookmark();
     void printCurrent();
     void launchSibling(const QStringList &arguments);
@@ -209,6 +215,10 @@ private:
 
     QWebEngineProfile *profile_{};
     FilterInterceptor *filter_{};
+    privacy::ForgetSites forgetSites_;   // sites whose data is erased when their last tab is closed
+    QAction *forgetAction_{};
+    ReadingCenter *readingCenter_{};
+    QHash<QString, int> articleCharacters_;  // url -> characters of the article (-1: not an article)
     privacy::SafeBrowsing safety_;       // known malicious hosts + phishing heuristics
     privacy::CosmeticFilters cosmetic_;  // element-hiding rules imported with the filter lists
     DownloadManager *downloads_{};

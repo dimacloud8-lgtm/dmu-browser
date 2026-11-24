@@ -1,5 +1,6 @@
 #include "data/permission_store.h"
 #include "privacy/cosmetic_filters.h"
+#include "privacy/forget_sites.h"
 #include "privacy/password_audit.h"
 #include "privacy/permission_ledger.h"
 #include "privacy/privacy_score.h"
@@ -342,6 +343,56 @@ private slots:
         QVERIFY(b.check(QUrl("https://two.example/")).level == SafetyVerdict::Level::Malicious);
         QVERIFY(!b.loadFromFile(dir.filePath("none.txt")));
         QCOMPARE(b.addHostList("bad host\n..\n-x.example\nlocalhost\nok-1.example\n"), 1);  // invalid names are dropped
+    }
+
+    void forgetSitesToggleValidateAndPersist()
+    {
+        ForgetSites f;
+        QCOMPARE(ForgetSites::siteOfUrl(QUrl("https://www.news.example.com/a")), QString("example.com"));
+        QCOMPARE(ForgetSites::siteOfUrl(QUrl("https://bbc.co.uk/")), QString("bbc.co.uk"));
+        QVERIFY(ForgetSites::siteOfUrl(QUrl("http://192.168.0.1/")).isEmpty());   // bare IP: no site
+        QVERIFY(ForgetSites::siteOfUrl(QUrl("about:blank")).isEmpty());
+        QVERIFY(ForgetSites::siteOfUrl(QUrl("file:///c:/x.html")).isEmpty());
+        bool state = false;
+        QVERIFY(f.toggleUrl(QUrl("https://shop.example.com/cart"), &state));
+        QVERIFY(state);
+        QVERIFY(f.containsUrl(QUrl("https://example.com/")));           // the whole site
+        QVERIFY(f.containsUrl(QUrl("https://other.example.com/x")));
+        QVERIFY(!f.containsUrl(QUrl("https://notexample.com/")));
+        QVERIFY(f.toggleUrl(QUrl("https://example.com/"), &state));
+        QVERIFY(!state);
+        QCOMPARE(f.count(), 0);
+        QVERIFY(!f.toggleUrl(QUrl("about:blank")));
+        // validation of manually added names
+        QVERIFY(!f.add("not a site"));
+        QVERIFY(!f.add("localhost"));
+        QVERIFY(!f.add("a..b"));
+        QVERIFY(!f.add("-bad.example"));
+        QVERIFY(f.add("  GOOD.Example "));
+        QVERIFY(f.contains("good.example"));
+        QVERIFY(f.add("good.example"));  // already present
+        QCOMPARE(f.count(), 1);
+        for (int i = 0; i < ForgetSites::MaxSites + 20; ++i) f.add(QString("site%1.example").arg(i));
+        QCOMPARE(f.count(), ForgetSites::MaxSites);
+        QVERIFY(!f.add("one-more.example"));  // the list is capped
+        // persistence ignores junk entries
+        QTemporaryDir dir;
+        const QString path = dir.filePath("forget.json");
+        QVERIFY(f.saveToFile(path));
+        ForgetSites g;
+        QVERIFY(g.loadFromFile(path));
+        QCOMPARE(g.count(), f.count());
+        QVERIFY(g.contains("good.example"));
+        QFile junk(path);
+        QVERIFY(junk.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        junk.write("{\"sites\":[\"ok.example\",\"<script>\",42,\"x y.example\"]}");
+        junk.close();
+        ForgetSites h;
+        QVERIFY(h.loadFromFile(path));
+        QCOMPARE(h.sites(), QStringList{"ok.example"});
+        QVERIFY(!h.loadFromFile(dir.filePath("none.json")));
+        QVERIFY(storageWipeScript().contains("localStorage.clear()"));
+        QVERIFY(storageWipeScript().contains("indexedDB"));
     }
 
     void vaultImportsPythonVector()

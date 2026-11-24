@@ -3,6 +3,7 @@
 #include "window_geometry.h"
 
 #include "core/app_info.h"
+#include "core/reading_stats.h"
 #include "core/webapp.h"
 #include "core/json_io.h"
 #include "core/reader.h"
@@ -39,6 +40,7 @@
 #include "speech_panel.h"
 #include "start_page.h"
 #include "tab_widget.h"
+#include "reading_center.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -162,10 +164,20 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         box->addWidget(translateBar_);
         speechPanel_ = new SpeechPanel(central);
         box->addWidget(speechPanel_);
+        readingCenter_ = new ReadingCenter(central);
+        box->addWidget(readingCenter_);
         box->addWidget(tabs_, 1);
         setCentralWidget(central);
     }
     speechPanel_->setSettings(settings_.speechRate, settings_.speechPitch, settings_.speechVoice);
+    connect(readingCenter_, &ReadingCenter::readRequested, this, [this] { toggleReader(); });
+    connect(readingCenter_, &ReadingCenter::listenRequested, this, [this] { speechPanel_->toggle(currentTab()); });
+    connect(readingCenter_, &ReadingCenter::summaryRequested, this, [this] { showAssistant(); });
+    connect(readingCenter_, &ReadingCenter::offlineRequested, this, [this] {
+        if (currentTab()) saveOffline(currentTab(), false);
+        QTimer::singleShot(1500, this, [this] { refreshReadingCenter(); });  // the copy is written asynchronously
+    });
+    connect(readingCenter_, &ReadingCenter::closeRequested, this, [this] { readingCenter_->hide(); });
     connect(speechPanel_, &SpeechPanel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 6000); });
     connect(speechPanel_, &SpeechPanel::settingsChanged, this, [this](int rate, int pitch, const QString &voice) {
         userSettings_.speechRate = settings_.speechRate = rate;
@@ -328,6 +340,7 @@ void BrowserWindow::setupProfile()
     profile_->setUrlRequestInterceptor(filter_);
     cosmetic_.loadFromFile(dataRoot_ + QStringLiteral("/filters/cosmetic.txt"));
     safety_.loadFromFile(dataRoot_ + QStringLiteral("/filters/malicious.txt"));
+    if (!options_.isEphemeral()) forgetSites_.loadFromFile(dataRoot_ + QStringLiteral("/forget_sites.json"));
 
     auto flag = blockThirdPartyCookies_;
     privacy::PrivacyStatsStore *stats = privacyStats_;
@@ -575,6 +588,7 @@ void BrowserWindow::setupActions()
     devTools->setEnabled(policy_.allowDevTools);
 
     QMenu *toolsMenu = menu->addMenu(QStringLiteral("Інструменти"));
+    addTo(toolsMenu, createAction("Центр читання", QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_R), [this] { toggleReadingCenter(); }));
     addTo(toolsMenu, createAction("Режим читання", QKeySequence(Qt::Key_F9), [this] { toggleReader(); }));
     addTo(toolsMenu, createAction("Озвучити сторінку", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U), [this] { speechPanel_->toggle(currentTab()); }));
     buildVideoMenu(toolsMenu);
@@ -609,6 +623,15 @@ void BrowserWindow::setupActions()
     addTo(privacyMenu, createAction("Cookie та дані сайтів…", {}, [this] { openCookies(); }));
     auto *filters = addTo(privacyMenu, createAction("Імпорт списку блокування…", {}, [this] { importFilterList(); }));
     filters->setEnabled(policy_.allowFilterImport);
+    forgetAction_ = addTo(privacyMenu, createAction("Забувати дані цього сайту після закриття вкладок", {}, [this] { toggleForgetCurrentSite(); }));
+    forgetAction_->setCheckable(true);
+    forgetAction_->setEnabled(!options_.isEphemeral());  // private windows keep nothing anyway
+    connect(privacyMenu, &QMenu::aboutToShow, this, [this] {
+        BrowserTab *tab = currentTab();
+        const bool usable = tab && !options_.isEphemeral() && !privacy::ForgetSites::siteOfUrl(tab->url()).isEmpty();
+        forgetAction_->setEnabled(usable);
+        forgetAction_->setChecked(usable && forgetSites_.containsUrl(tab->url()));
+    });
     addTo(privacyMenu, createAction("Імпорт списку шкідливих сайтів…", {}, [this] { importMaliciousList(); }));
     addTo(privacyMenu, createAction("Очистити дані перегляду…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Delete), [this] {
         const auto answer = QMessageBox::question(this, "DMU", "Видалити cookies, кеш та історію?",
@@ -741,6 +764,7 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (ok) offerTranslation(tab);
         if (tab == currentTab()) refreshTranslateBar();
         onTabLoadFinished(tab, ok);
+        if (tab == currentTab()) refreshReadingCenter();
     });
     connect(tab->view(), &QWebEngineView::loadStarted, this, [this, tab] {
         if (tab == currentTab()) { refreshTranslateBar(); updateReaderButton(); }
@@ -795,9 +819,90 @@ void BrowserWindow::closeTab(int index)
         closedTabs_.prepend(tab->url().toString(QUrl::FullyEncoded));
         while (closedTabs_.size() > MaximumClosedTabs) closedTabs_.removeLast();
     }
+    const QString closedSite = forgetSites_.containsUrl(tab->url()) ? privacy::ForgetSites::siteOfUrl(tab->url()) : QString();
     tabs_->removeTab(index);
-    tab->deleteLater();  // destroys the page, stopping scripts and media
+    if (closedSite.isEmpty()) {
+        tab->deleteLater();  // destroys the page, stopping scripts and media
+    } else {
+        // a forgotten site: the page erases its own storage first, then it is destroyed and the cookies are removed
+        tab->page()->runJavaScript(privacy::storageWipeScript());
+        QTimer::singleShot(400, tab, &QObject::deleteLater);
+        QTimer::singleShot(450, this, [this, closedSite] { forgetClosedSite(closedSite); });
+    }
     scheduleSessionSave();
+}
+
+void BrowserWindow::toggleReadingCenter()
+{
+    readingCenter_->setVisible(!readingCenter_->isVisible());
+    refreshReadingCenter();
+}
+
+// Brings the reading panel in line with the current page: reader state, offline copy, reading/listening time.
+void BrowserWindow::refreshReadingCenter()
+{
+    if (!readingCenter_ || !readingCenter_->isVisible()) return;
+    BrowserTab *tab = currentTab();
+    if (!tab) return;
+    const QUrl page = tab->isReader() ? tab->readerOrigin() : tab->url();
+    readingCenter_->setReaderActive(tab->isReader());
+    readingCenter_->setListenAvailable(speechPanel_->isAvailable());
+    readingCenter_->setAiAvailable(!options_.tor);
+    readingCenter_->setOfflineSaved(tabs::OfflineCatalog::isSavable(page.toString()) && offline_.findByUrl(page.toString()).has_value());
+
+    const QString key = page.toString(QUrl::RemoveFragment);
+    const auto show = [this](int characters) {
+        if (characters <= 0) {
+            readingCenter_->setInfo(QStringLiteral("Схоже, це не стаття: час читання невідомий"));
+            return;
+        }
+        const reading::ReadingStats stats = reading::statsFromCharacters(characters, settings_.speechRate / 100.0);
+        readingCenter_->setInfo(QStringLiteral("≈ %1 слів · читати %2 · слухати %3")
+                                    .arg(stats.words).arg(reading::formatMinutes(stats.readMinutes), reading::formatMinutes(stats.listenMinutes)));
+    };
+    if (articleCharacters_.contains(key)) {
+        show(articleCharacters_.value(key));
+        return;
+    }
+    const QString scheme = page.scheme().toLower();
+    if (tab->isReader() || tab->isInternal() || (scheme != QLatin1String("http") && scheme != QLatin1String("https"))) {
+        readingCenter_->setInfo({});
+        return;
+    }
+    readingCenter_->setInfo(QStringLiteral("Рахую час читання…"));
+    QPointer<BrowserTab> guard(tab);
+    tab->page()->runJavaScript(reader::extractScript(), QWebEngineScript::ApplicationWorld,
+        [this, guard, key, show](const QVariant &value) {
+            QString error;
+            const auto article = reader::parseArticle(value.toString(), &error);
+            if (articleCharacters_.size() > 200) articleCharacters_.clear();
+            articleCharacters_.insert(key, article ? article->characters : -1);
+            if (guard && guard == currentTab()) show(articleCharacters_.value(key));
+        });
+}
+
+void BrowserWindow::toggleForgetCurrentSite()
+{
+    BrowserTab *tab = currentTab();
+    bool forgotten = false;
+    if (!tab || !forgetSites_.toggleUrl(tab->url(), &forgotten)) return;
+    forgetSites_.saveToFile(dataRoot_ + QStringLiteral("/forget_sites.json"));
+    const QString site = privacy::ForgetSites::siteOfUrl(tab->url());
+    statusBar()->showMessage(forgotten
+        ? QStringLiteral("Дані сайту %1 буде видалено після закриття його вкладок").arg(site)
+        : QStringLiteral("Дані сайту %1 більше не видаляються автоматично").arg(site), StatusTimeoutMs);
+}
+
+// Removes the cookies of a forgotten site, unless another tab of the same site is still open.
+void BrowserWindow::forgetClosedSite(const QString &site)
+{
+    if (closing_ || !cookies_ || !forgetSites_.contains(site)) return;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        BrowserTab *other = tabAt(i);
+        if (other && privacy::ForgetSites::siteOfUrl(other->url()) == site) return;
+    }
+    const int removed = cookies_->removeSite(site);
+    statusBar()->showMessage(QStringLiteral("Дані сайту %1 видалено (cookie: %2)").arg(site).arg(removed), StatusTimeoutMs);
 }
 
 void BrowserWindow::setupTranslateBar(QWidget *parent)
@@ -1529,6 +1634,7 @@ void BrowserWindow::previewAppearance(const Settings &appearance)
 void BrowserWindow::updateReaderButton()
 {
     if (readerButton_) readerButton_->setChecked(currentTab() && currentTab()->isReader());
+    refreshReadingCenter();
 }
 
 void BrowserWindow::toggleReader()
@@ -1847,6 +1953,9 @@ void BrowserWindow::closeEvent(QCloseEvent *event)
         saveSession();
         closing_ = true;
         sessionTimer_.stop();
+        if (!options_.isEphemeral()) {  // sites marked as forgotten lose their cookies when the browser is closed
+            for (const QString &site : forgetSites_.sites()) cookies_->removeSite(site);
+        }
         if (settings_.clearDataOnExit && !options_.isEphemeral()) {
             profile_->clearHttpCache();
             profile_->cookieStore()->deleteAllCookies();
