@@ -2,6 +2,7 @@
 #include "browser_page.h"
 
 #include "core/url_utils.h"
+#include "core/webapp.h"
 #include "privacy/cosmetic_filters.h"
 #include "privacy/safe_browsing.h"
 #include "privacy/site_utils.h"
@@ -135,8 +136,11 @@ QWebEnginePage *BrowserPage::createWindow(WebWindowType type)
 bool BrowserPage::acceptNavigationRequest(const QUrl &url, NavigationType type,
                                           bool isMainFrame)
 {
-    Q_UNUSED(type)
     if (!isMainFrame) return true;
+    if (appUrl_.isValid() && type == NavigationTypeLinkClicked && webapp::isInstallable(url) && !webapp::sameSite(url, appUrl_)) {
+        QDesktopServices::openUrl(url);  // another site: not inside the application
+        return false;
+    }
 
     if (loadingInternal_ && url.scheme() == QLatin1String("data")) {
         loadingInternal_ = false;

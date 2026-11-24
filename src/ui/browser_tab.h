@@ -32,6 +32,7 @@ struct TabServices {
     privacy::PrivacyStatsStore *stats{};
     const privacy::CosmeticFilters *cosmetic{};
     const privacy::SafeBrowsing *safety{};
+    QUrl appUrl;  // application mode
     BrowserPage::WindowFactory windowFactory;
     bool devToolsAllowed{true};
 };

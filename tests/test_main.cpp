@@ -8,6 +8,7 @@
 #include "extensions/extension.h"
 #include "extensions/extension_store.h"
 #include "core/launch_options.h"
+#include "core/webapp.h"
 #include "core/policy.h"
 #include "core/settings.h"
 #include "core/url_utils.h"
@@ -1033,6 +1034,54 @@ private slots:
         QCOMPARE(z, 5.0);
         for (int i = 0; i < 40; ++i) z = steppedZoom(z, -1);
         QCOMPARE(z, 0.25);
+    }
+
+    void webAppLaunchProfileAndShortcuts()
+    {
+        const QUrl url("https://mail.example.com/inbox?a=1&b=2");
+        QVERIFY(webapp::isInstallable(url));
+        QVERIFY(!webapp::isInstallable(QUrl("file:///etc/passwd")));
+        QVERIFY(!webapp::isInstallable(QUrl("javascript:alert(1)")));
+        QVERIFY(!webapp::isInstallable(QUrl("about:blank")));
+        const QString profile = webapp::makeProfileName(url);
+        QVERIFY(isValidProfileName(profile));
+        QVERIFY(profile.startsWith("app-mail-example-com-"));
+        QCOMPARE(webapp::makeProfileName(url), profile);                                  // stable
+        QVERIFY(webapp::makeProfileName(QUrl("https://other.example.com/")) != profile);  // per origin
+        QVERIFY(webapp::makeProfileName(QUrl("http://mail.example.com/")) != profile);    // scheme matters
+        QVERIFY(isValidProfileName(webapp::makeProfileName(QUrl("https://a-very-long-subdomain-name.of-a-site.example.org/"))));
+        QVERIFY(isValidProfileName(webapp::makeProfileName(QUrl("https://xn--80ak6aa92e.com/"))));
+
+        // the command line of the shortcut is understood by the launch option parser
+        const QStringList arguments = webapp::launchArguments(url);
+        const auto options = parseLaunchOptions(arguments);
+        QVERIFY(options.isApp());
+        QCOMPARE(options.profile, profile);
+        QCOMPARE(options.appUrl, url);
+        QCOMPARE(options.urls.size(), 1);
+        QVERIFY(options.warnings.isEmpty());
+        QVERIFY(!parseLaunchOptions({"--app=javascript:alert(1)"}).isApp());
+        QVERIFY(!parseLaunchOptions({"--app=file:///etc/passwd"}).isApp());
+        QVERIFY(!parseLaunchOptions({"--app=javascript:alert(1)"}).warnings.isEmpty());
+        QVERIFY(!parseLaunchOptions({"https://example.com/"}).isApp());
+
+        QVERIFY(webapp::sameSite(QUrl("https://mail.example.com/"), QUrl("https://www.example.com/x")));
+        QVERIFY(!webapp::sameSite(QUrl("https://example.com/"), QUrl("https://evil.example.net/")));
+        QCOMPARE(webapp::sanitizeFileName("a/b:c*d?\"e<f>g|h"), QString("a b c d e f g h"));
+        QCOMPARE(webapp::sanitizeFileName("  ..  "), QString("Застосунок"));
+        QCOMPARE(webapp::sanitizeFileName("Пошта"), QString("Пошта"));
+
+        // launchers: arguments are quoted, a name cannot inject another key
+        const QString entry = webapp::desktopEntry("My\nExec=evil", "/opt/DMU Browser/DMU", {"--app=https://a.example/?q=a b&c"}, "icon");
+        QVERIFY(entry.contains("Name=My Exec=evil\n"));
+        QCOMPARE(entry.count("\nExec="), 1);
+        QVERIFY(entry.contains("Exec=\"/opt/DMU Browser/DMU\" \"--app=https://a.example/?q=a b&c\"\n"));
+        const QString script = webapp::powershellShortcutScript("C:\\Users\\O'Neil\\Desktop\\x.lnk", "C:\\Program Files\\DMU\\DMU.exe",
+                                                                {"--profile=app-x-1", "--app=https://a.example/?q=1&r=2"}, "C:\\i.ico", "it's");
+        QVERIFY(script.contains("CreateShortcut('C:\\Users\\O''Neil\\Desktop\\x.lnk')"));  // quote doubled
+        QVERIFY(script.contains("$s.Arguments='--profile=app-x-1 --app=https://a.example/?q=1&r=2'"));
+        QVERIFY(script.contains("$s.Description='it''s'"));
+        QVERIFY(script.endsWith("$s.Save()"));
     }
 
     void downloadSettingsDefaultsRoundTripAndClamping()

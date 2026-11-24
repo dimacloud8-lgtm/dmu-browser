@@ -13,9 +13,11 @@ struct LaunchOptions {
     QString socksEndpoint{QStringLiteral("127.0.0.1:9050")};
     QString profile{QStringLiteral("default")};
     QList<QUrl> urls;
+    QUrl appUrl;  // --app=<url>: a site as an application (own window without tabs and toolbar)
     QStringList warnings;
 
     // Tor and private windows never persist anything to disk.
+    bool isApp() const { return appUrl.isValid(); }
     bool isEphemeral() const { return tor || privateMode; }
 };
 

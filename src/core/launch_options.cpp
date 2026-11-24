@@ -46,6 +46,7 @@ LaunchOptions parseLaunchOptions(const QStringList &arguments)
 {
     static const QString torSocksPrefix = QStringLiteral("--tor-socks=");
     static const QString profilePrefix = QStringLiteral("--profile=");
+    static const QString appPrefix = QStringLiteral("--app=");
 
     LaunchOptions options;
     for (const QString &argument : arguments) {
@@ -68,6 +69,15 @@ LaunchOptions parseLaunchOptions(const QStringList &arguments)
             } else {
                 options.warnings << QStringLiteral(
                     "Некоректна назва профілю, використано \"default\".");
+            }
+        } else if (argument.startsWith(appPrefix)) {
+            const QUrl url(argument.mid(appPrefix.size()), QUrl::StrictMode);
+            const QString scheme = url.scheme().toLower();
+            if (url.isValid() && !url.host().isEmpty() && (scheme == QLatin1String("http") || scheme == QLatin1String("https"))) {
+                options.appUrl = url;
+                options.urls.append(url);
+            } else {
+                options.warnings << QStringLiteral("Некоректна адреса --app, застосунок не запущено.");
             }
         } else if (!argument.startsWith(QLatin1String("-"))) {
             const QUrl url(argument, QUrl::StrictMode);

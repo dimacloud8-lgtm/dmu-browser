@@ -41,6 +41,7 @@ set(DMU_CORE_SOURCES
     src/net/text_translator.cpp
     src/net/tor_manager.cpp
     src/privacy/site_utils.cpp
+    src/core/webapp.cpp
     src/privacy/cosmetic_filters.cpp
     src/privacy/safe_browsing.cpp
     src/privacy/privacy_stats.cpp

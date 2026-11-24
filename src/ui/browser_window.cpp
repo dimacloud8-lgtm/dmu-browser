@@ -3,6 +3,7 @@
 #include "window_geometry.h"
 
 #include "core/app_info.h"
+#include "core/webapp.h"
 #include "core/json_io.h"
 #include "core/reader.h"
 #include "core/translate.h"
@@ -211,6 +212,10 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
             });
     }
     setupToolbar();
+    if (options_.isApp()) {  // a site as an application: no toolbar and no tab bar, the window is the page
+        toolbar_->setVisible(false);
+        tabs_->tabBar()->setVisible(false);
+    }
     setupActions();
     setupStatusBar();
 
@@ -558,6 +563,7 @@ void BrowserWindow::setupActions()
     addTo(pageMenu, createAction("Зменшити", QKeySequence(Qt::CTRL | Qt::Key_Minus), tab([](BrowserTab *t) { t->zoomStep(-1); })));
     addTo(pageMenu, createAction("Масштаб 100%", QKeySequence(Qt::CTRL | Qt::Key_0), tab([](BrowserTab *t) { t->resetZoom(); })));
     pageMenu->addSeparator();
+    addTo(pageMenu, createAction("Встановити сайт як застосунок…", {}, [this] { installAsApp(); }));
     addTo(pageMenu, createAction("Друк у PDF…", QKeySequence(Qt::CTRL | Qt::Key_P), [this] { printCurrent(); }));
     addTo(pageMenu, createAction("Зберегти сторінку…", QKeySequence::Save, tab([](BrowserTab *t) {
         if (!t->isInternal()) t->page()->triggerAction(QWebEnginePage::SavePage);
@@ -689,6 +695,7 @@ BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startP
     services.stats = privacyStats_;
     services.cosmetic = &cosmetic_;
     services.safety = &safety_;
+    services.appUrl = options_.appUrl;
     services.devToolsAllowed = policy_.allowDevTools;
     services.windowFactory = [this](QWebEnginePage::WebWindowType type) -> QWebEnginePage * {
         BrowserTab *tab = openTab(QUrl(), type == QWebEnginePage::WebBrowserBackgroundTab, false);
@@ -1191,6 +1198,10 @@ void BrowserWindow::updateWindowTitle()
 {
     BrowserTab *tab = currentTab();
     const QString title = tab ? tab->title() : QString();
+    if (options_.isApp()) {
+        setWindowTitle(title.isEmpty() ? options_.appUrl.host() : title);
+        return;
+    }
     setWindowTitle(title.isEmpty() ? QStringLiteral("DMU Browser")
                                    : title + QStringLiteral(" — DMU"));
 }
@@ -1303,6 +1314,44 @@ void BrowserWindow::importFilterList()
     }
     statusBar()->showMessage(QStringLiteral("Фільтр оновлено: %1 доменів, %2 правил приховування реклами")
                                  .arg(filter_->blockedHostCount()).arg(cosmetic_.ruleCount()), StatusTimeoutMs);
+}
+
+// Creates a shortcut that opens the current site as an application (own window, own profile).
+void BrowserWindow::installAsApp()
+{
+    BrowserTab *tab = currentTab();
+    const QUrl url = tab ? (tab->isReader() ? tab->readerOrigin() : tab->url()) : QUrl();
+    if (!webapp::isInstallable(url)) {
+        QMessageBox::information(this, QStringLiteral("DMU"), QStringLiteral("Застосунком можна зробити лише вебсторінку."));
+        return;
+    }
+    bool ok = false;
+    const QString title = tab->title().isEmpty() ? url.host() : tab->title();
+    const QString name = webapp::sanitizeFileName(QInputDialog::getText(
+        this, QStringLiteral("Встановити як застосунок"), QStringLiteral("Назва застосунку:"), QLineEdit::Normal,
+        title.left(60), &ok));
+    if (!ok) return;
+    const QString executable = QCoreApplication::applicationFilePath();
+    const QStringList arguments = webapp::launchArguments(QUrl(url.adjusted(QUrl::RemoveFragment)));
+    bool created = false;
+    QString where;
+#ifdef Q_OS_WIN
+    where = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    const QString link = QDir(where).filePath(name + QStringLiteral(".lnk"));
+    const QString script = webapp::powershellShortcutScript(QDir::toNativeSeparators(link), QDir::toNativeSeparators(executable),
+                                                            arguments, QDir::toNativeSeparators(executable), url.host());
+    created = QProcess::execute(QStringLiteral("powershell"),
+        {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-ExecutionPolicy"),
+         QStringLiteral("Bypass"), QStringLiteral("-Command"), script}) == 0 && QFile::exists(link);
+#else
+    where = QStandardPaths::writableLocation(QStandardPaths::ApplicationsLocation);
+    QDir().mkpath(where);
+    QFile entry(QDir(where).filePath(name + QStringLiteral(".desktop")));
+    created = entry.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        && entry.write(webapp::desktopEntry(name, executable, arguments, {}).toUtf8()) >= 0;
+#endif
+    if (created) statusBar()->showMessage(QStringLiteral("Застосунок «%1» створено: %2").arg(name, QDir::toNativeSeparators(where)), StatusTimeoutMs);
+    else QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Не вдалося створити ярлик застосунку."));
 }
 
 void BrowserWindow::importMaliciousList()

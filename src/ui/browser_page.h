@@ -33,6 +33,9 @@ public:
     // Element-hiding filters; the CSS for the host of every main-frame navigation is injected before the page renders.
     void setCosmeticFilters(const privacy::CosmeticFilters *filters) { cosmetic_ = filters; }
 
+    // Application mode: links to other sites open in the normal browser, the application stays on its own site.
+    void setAppUrl(const QUrl &url) { appUrl_ = url; }
+
     // Warns before opening a known malicious / suspected phishing address (null = off).
     void setSafeBrowsing(const privacy::SafeBrowsing *safety) { safety_ = safety; }
 
@@ -50,6 +53,7 @@ protected:
                                   const QString &sourceId) override;
 
 private:
+    QUrl appUrl_;
     bool handleSafety(const QUrl &url);  // true: the navigation is handled (warning shown or override processed)
     void applyCosmetic(const QUrl &url);
     const privacy::SafeBrowsing *safety_{nullptr};

@@ -184,6 +184,7 @@ private:
     void showPasswordVault();
     void importFilterList();
     void importMaliciousList();
+    void installAsApp();
     void toggleBookmark();
     void printCurrent();
     void launchSibling(const QStringList &arguments);
