@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/video.h"
 #include "privacy/cosmetic_filters.h"
 #include "privacy/forget_sites.h"
 #include "privacy/safe_browsing.h"
@@ -189,6 +190,8 @@ private:
     void installAsApp();
     void toggleForgetCurrentSite();
     void toggleReadingCenter();
+    void loadSubtitleFile();
+    video::SubtitleStyle subtitleStyle() const;
     void refreshReadingCenter();
     void forgetClosedSite(const QString &site);
     void toggleBookmark();

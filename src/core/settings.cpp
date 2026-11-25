@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "video.h"
 
 #include "assistant.h"
 #include "translate.h"
@@ -83,6 +84,11 @@ Settings loadSettings(const QString &path)
     s.videoRate = qBound(50, store.value("videoRate", defaults.videoRate).toInt(), 300);
     s.videoAutoFullscreen = store.value("videoAutoFullscreen", defaults.videoAutoFullscreen).toBool();
     s.videoGestures = store.value("videoGestures", defaults.videoGestures).toBool();
+    s.subtitleAuto = store.value("subtitleAuto", defaults.subtitleAuto).toBool();
+    s.subtitleLang = store.value("subtitleLang", defaults.subtitleLang).toString().toLower();
+    s.subtitleSize = store.value("subtitleSize", defaults.subtitleSize).toInt();
+    s.subtitleColor = store.value("subtitleColor", defaults.subtitleColor).toString();
+    s.subtitleBackground = store.value("subtitleBackground", defaults.subtitleBackground).toInt();
     s.aiModel = dmu::ai::models::normalize(store.value("aiModel", defaults.aiModel).toString());
     s.aiConsent = store.value("aiConsent", defaults.aiConsent).toBool();
     s.clearDataOnExit = store.value("clearDataOnExit", defaults.clearDataOnExit).toBool();
@@ -129,6 +135,10 @@ Settings loadSettings(const QString &path)
     }
     s.backgroundDim = qBound(0, s.backgroundDim, 80);
     if (!backgroundFitModes().contains(s.backgroundFit)) s.backgroundFit = defaults.backgroundFit;
+    s.subtitleSize = qBound(50, s.subtitleSize, 300);
+    s.subtitleBackground = qBound(0, s.subtitleBackground, 100);
+    if (!video::subtitleColorNames().contains(s.subtitleColor)) s.subtitleColor = defaults.subtitleColor;
+    if (!video::isValidSubtitleLang(s.subtitleLang)) s.subtitleLang = defaults.subtitleLang;
     s.backgroundZoom = qBound(100, s.backgroundZoom, 300);
     s.backgroundPosX = qBound(0, s.backgroundPosX, 100);
     s.backgroundPosY = qBound(0, s.backgroundPosY, 100);
@@ -167,6 +177,11 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("videoRate", qBound(50, s.videoRate, 300));
     store.setValue("videoAutoFullscreen", s.videoAutoFullscreen);
     store.setValue("videoGestures", s.videoGestures);
+    store.setValue("subtitleAuto", s.subtitleAuto);
+    store.setValue("subtitleLang", s.subtitleLang);
+    store.setValue("subtitleSize", s.subtitleSize);
+    store.setValue("subtitleColor", s.subtitleColor);
+    store.setValue("subtitleBackground", s.subtitleBackground);
     store.setValue("aiModel", dmu::ai::models::normalize(s.aiModel));
     store.setValue("aiConsent", s.aiConsent);
     store.setValue("clearDataOnExit", s.clearDataOnExit);

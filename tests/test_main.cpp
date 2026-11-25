@@ -9,6 +9,9 @@
 #include "extensions/extension_store.h"
 #include "core/launch_options.h"
 #include "core/reading_stats.h"
+#include "core/subtitles.h"
+#include "core/video.h"
+#include <QStringConverter>
 #include "core/webapp.h"
 #include "core/policy.h"
 #include "core/settings.h"
@@ -1105,6 +1108,114 @@ private slots:
         QCOMPARE(formatMinutes(60), QString("1 год"));
         QCOMPARE(formatMinutes(65), QString("1 год 5 хв"));
         QCOMPARE(formatMinutes(-5), QString("0 хв"));
+    }
+
+    void subtitlesParseSrtVttAndEncodings()
+    {
+        using namespace subtitles;
+        const QByteArray srt = "1\r\n00:00:01,000 --> 00:00:03,500\r\nПривіт, <i>світе</i>!\r\n\r\n"
+                               "2\r\n00:01:02,5 --> 00:01:04,000\r\n{\\an8}Рядок 1\r\nРядок 2\r\n\r\n"
+                               "3\r\n01:00:00,000 --> 01:00:01,000\r\n<font color=\"red\">червоний</font> & <script>x</script>\r\n";
+        const auto cues = parseSubtitles(srt);
+        QVERIFY(cues);
+        QCOMPARE(cues->size(), 3);
+        QCOMPARE(cues->at(0).startMs, qint64(1000));
+        QCOMPARE(cues->at(0).endMs, qint64(3500));
+        QCOMPARE(cues->at(0).text, QString("Привіт, <i>світе</i>!"));   // allowed markup is kept
+        QCOMPARE(cues->at(1).startMs, qint64(62500));                    // "02,5" = 500 ms
+        QCOMPARE(cues->at(1).text, QString("Рядок 1\nРядок 2"));         // ASS tag removed
+        QCOMPARE(cues->at(2).startMs, qint64(3600000));
+        QCOMPARE(cues->at(2).text, QString("червоний &amp; x"));         // markup stripped, text escaped
+        QVERIFY(!cues->at(2).text.contains("<script"));
+
+        const QByteArray vtt = "WEBVTT - title\n\nNOTE comment\n\nSTYLE\n::cue{color:red}\n\n"
+                               "intro\n00:01.000 --> 00:02.000 align:start position:0%\nPerfect\n\n"
+                               "00:00:03.000 --> 00:00:04.000\nSecond --> not an end\n";
+        const auto v = parseSubtitles(vtt);
+        QVERIFY(v);
+        QCOMPARE(v->size(), 2);
+        QCOMPARE(v->at(0).startMs, qint64(1000));                        // minutes:seconds only, cue settings ignored
+        QCOMPARE(v->at(1).text, QString("Second --&gt; not an end"));     // cannot end the cue early
+
+        // UTF-8 BOM, UTF-16 and Windows-1251
+        QVERIFY(parseSubtitles(QByteArray("\xEF\xBB\xBF") + srt));
+        QStringEncoder cp1251("Windows-1251");
+        const QByteArray legacy = QByteArray("1\n00:00:01,000 --> 00:00:02,000\n") + QByteArray(cp1251("Привіт")) + "\n";
+        const auto old = parseSubtitles(legacy);
+        QVERIFY(old);
+        QCOMPARE(old->at(0).text, QString("Привіт"));
+        QByteArray utf16("\xFF\xFE");
+        const QString source = QString::fromUtf8("1\n00:00:01,000 --> 00:00:02,000\nOK\n");
+        utf16.append(reinterpret_cast<const char *>(source.utf16()), source.size() * 2);
+        QVERIFY(parseSubtitles(utf16));
+
+        // garbage and limits
+        QVERIFY(!parseSubtitles(""));
+        QVERIFY(!parseSubtitles("just some text\nwithout timings"));
+        QVERIFY(!parseSubtitles("1\n00:00:05,000 --> 00:00:01,000\nbackwards\n"));    // end before start
+        QVERIFY(!parseSubtitles("1\n00:99:99,000 --> 00:99:99,500\nbad time\n"));
+        QVERIFY(!parseSubtitles(QByteArray(MaxFileBytes + 1, 'x')));
+        QString many;
+        for (int i = 0; i < MaxCues + 100; ++i) many += QString("%1\n00:00:01,000 --> 00:00:02,000\nx\n\n").arg(i);
+        QCOMPARE(parseSubtitles(many.toUtf8())->size(), MaxCues);
+    }
+
+    void subtitlesWebVttOutputAndOffset()
+    {
+        using namespace subtitles;
+        QCOMPARE(formatTimestamp(3723456), QString("01:02:03.456"));
+        QCOMPARE(formatTimestamp(-5), QString("00:00:00.000"));
+        const QList<Cue> cues{{1000, 3000, "a"}, {5000, 6000, "b"}, {100, 400, "early"}};
+        const QString vtt = toWebVtt(cues);
+        QVERIFY(vtt.startsWith("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\na\n\n"));
+        const QString shifted = toWebVtt(cues, 2000);
+        QVERIFY(shifted.contains("00:00:03.000 --> 00:00:05.000\na"));
+        const QString earlier = toWebVtt(cues, -500);
+        QVERIFY(!earlier.contains("early"));                                  // ended before 0: dropped
+        QVERIFY(earlier.contains("00:00:00.500 --> 00:00:02.500\na"));
+        QCOMPARE(cleanCueText("a\n\n\nb"), QString("a\nb"));
+        QVERIFY(cleanCueText(QString(5000, 'x')).size() <= MaxCueChars);
+        // a round trip through WebVTT keeps the cues
+        const auto back = parseSubtitles(vtt.toUtf8());
+        QVERIFY(back);
+        QCOMPARE(back->size(), 3);
+        QCOMPARE(back->at(0).text, QString("early"));                          // sorted by start time
+    }
+
+    void subtitleSettingsRoundTripAndValidation()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        const Settings defaults;
+        QVERIFY(defaults.subtitleAuto);
+        QCOMPARE(defaults.subtitleLang, QString("uk"));
+        Settings s;
+        s.subtitleAuto = false;
+        s.subtitleLang = "en";
+        s.subtitleSize = 150;
+        s.subtitleColor = "yellow";
+        s.subtitleBackground = 85;
+        QVERIFY(saveSettings(path, s));
+        const Settings loaded = loadSettings(path);
+        QVERIFY(!loaded.subtitleAuto);
+        QCOMPARE(loaded.subtitleLang, QString("en"));
+        QCOMPARE(loaded.subtitleSize, 150);
+        QCOMPARE(loaded.subtitleColor, QString("yellow"));
+        QCOMPARE(loaded.subtitleBackground, 85);
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("subtitleLang", "x\");alert(1)");
+        raw.setValue("subtitleColor", "javascript:1");
+        raw.setValue("subtitleSize", 5);
+        raw.setValue("subtitleBackground", 500);
+        raw.sync();
+        const Settings bad = loadSettings(path);
+        QCOMPARE(bad.subtitleLang, defaults.subtitleLang);
+        QCOMPARE(bad.subtitleColor, defaults.subtitleColor);
+        QCOMPARE(bad.subtitleSize, 50);
+        QCOMPARE(bad.subtitleBackground, 100);
+        QVERIFY(video::isValidSubtitleLang("pt-br"));
+        QVERIFY(!video::isValidSubtitleLang("english"));
+        QVERIFY(!video::isValidSubtitleLang(""));
     }
 
     void downloadSettingsDefaultsRoundTripAndClamping()

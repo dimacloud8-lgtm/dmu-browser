@@ -7,6 +7,7 @@
 #include "ui/cookies_dialog.h"
 #include "ui/page_capture.h"
 #include "ui/split_pane.h"
+#include "core/video.h"
 #include "privacy/cosmetic_filters.h"
 #include "privacy/safe_browsing.h"
 #include "ui/browser_page.h"
@@ -239,6 +240,55 @@ private slots:
         page.load(QUrl(suspicious));
         settle();
         QCOMPARE(page.title(), QString("real page"));
+    }
+
+    // The player script runs in real Chromium: placeholders are filled, the subtitle style is applied to the page,
+    // and adding subtitles without a playing video reports that there is none.
+    void videoScriptAppliesSubtitleStyle()
+    {
+        QFile file(QFINDTESTDATA("../../resources/js/video_player.js"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        video::SubtitleStyle style;
+        style.sizePercent = 150;
+        style.color = "yellow";
+        style.backgroundPercent = 40;
+        const QString source = video::buildScript(QString::fromUtf8(file.readAll()), 100, false, true, style);
+        QVERIFY(!source.contains("__SUB"));
+        QVERIFY(!source.contains("__AUTO__"));
+
+        QWebEngineProfile profile;
+        QWebEnginePage page(&profile);
+        QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+        page.setHtml("<html><body><video id='v'></video></body></html>", QUrl("https://example.test/"));
+        loaded.wait(10000);
+        const auto evaluate = [&](const QString &script) {
+            QVariant result;
+            QEventLoop loop;
+            page.runJavaScript(script, QWebEngineScript::MainWorld, [&](const QVariant &value) { result = value; loop.quit(); });
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            loop.exec();
+            return result;
+        };
+        evaluate(source);
+        QCOMPARE(evaluate("typeof window.__dmuVideo.configureSubs").toString(), QString("function"));
+        evaluate(video::subtitleCall(style));
+        const QString css = evaluate("document.getElementById('dmu-sub-style').textContent").toString();
+        QVERIFY2(css.contains("video::cue"), qPrintable(css));
+        QVERIFY(css.contains("color:#ffe44d"));
+        QVERIFY(css.contains("font-size:150%"));
+        QVERIFY(css.contains("rgba(0,0,0,0.4)"));
+        QCOMPARE(evaluate("window.__dmuVideo.state.subs.lang").toString(), QString("uk"));
+        QCOMPARE(evaluate("window.__dmuVideo.addSubtitles('WEBVTT\\n\\n', 'x', 'uk')").toString(), QString("none"));  // no loaded video
+        // style can be changed again; invalid values from C++ never reach the script
+        video::SubtitleStyle odd;
+        odd.lang = "x\");alert(1);//";
+        odd.color = "javascript:1";
+        odd.sizePercent = 99999;
+        const QString call = video::subtitleCall(odd);
+        QVERIFY(!call.contains("alert"));
+        QVERIFY(call.contains("\"uk\""));
+        QVERIFY(call.contains("#ffffff"));
+        QVERIFY(call.contains(", 300,"));
     }
 
     // The "open over HTTP" offer relies on telling connection failures from HTTP errors.

@@ -1,7 +1,8 @@
 (function () {
   // Smart Video Player (Windows). Виконується в усіх кадрах; параметри підставляє C++ (див. core/video.cpp).
   if (window.__dmuVideo) return;
-  var st = {auto: __AUTO__, rate: __RATE__, gestures: __GESTURES__, brightness: 1};
+  var st = {auto: __AUTO__, rate: __RATE__, gestures: __GESTURES__, brightness: 1,
+            subs: {auto: __SUBAUTO__, lang: '__SUBLANG__', size: __SUBSIZE__, color: '__SUBCOLOR__', bg: __SUBBG__}};
 
   function vids() { return Array.prototype.slice.call(document.querySelectorAll('video')); }
   function area(v) { var r = v.getBoundingClientRect(); return r.width * r.height; }
@@ -45,6 +46,60 @@
     forward({__dmuVideo: 'cfg', auto: st.auto, rate: st.rate, gestures: st.gestures});
   }
 
+  // Субтитри: вигляд реплік (::cue) і автоматичний вибір вбудованої доріжки за мовою.
+  function applySubStyle() {
+    var host = document.head || document.documentElement;
+    if (!host) return;
+    var el = document.getElementById('dmu-sub-style');
+    if (!el) { el = document.createElement('style'); el.id = 'dmu-sub-style'; host.appendChild(el); }
+    el.textContent = 'video::cue{color:' + st.subs.color + ';background-color:rgba(0,0,0,' + (st.subs.bg / 100) +
+      ');font-size:' + st.subs.size + '%}';
+  }
+
+  function textTracksOf(v) {
+    var out = [];
+    for (var i = 0; i < v.textTracks.length; i++) {
+      var t = v.textTracks[i];
+      if (t.kind === 'subtitles' || t.kind === 'captions') out.push(t);
+    }
+    return out;
+  }
+
+  // Перша доріжка потрібної мови (потім англійська) вмикається, якщо користувач ще нічого не обрав.
+  function autoSubs(v) {
+    if (!st.subs.auto || !v.textTracks) return;
+    var tracks = textTracksOf(v);
+    if (!tracks.length || tracks.some(function (t) { return t.mode === 'showing'; })) return;
+    function find(lang) {
+      return tracks.filter(function (t) { return (t.language || '').toLowerCase().indexOf(lang) === 0; })[0];
+    }
+    var best = find(st.subs.lang) || find('en');
+    if (best) best.mode = 'showing';
+  }
+
+  // Додає доріжку з готового WebVTT (завантажено з файлу). Повертає: 'ok' | 'none' | 'error'.
+  function addSubtitles(vtt, label, lang) {
+    var v = pick();
+    if (!v) return 'none';
+    try {
+      var url = URL.createObjectURL(new Blob([vtt], {type: 'text/vtt'}));
+      var t = document.createElement('track');
+      t.kind = 'subtitles'; t.label = label || 'Субтитри'; t.srclang = lang || 'und'; t.src = url; t.default = true;
+      textTracksOf(v).forEach(function (x) { x.mode = 'disabled'; });
+      v.appendChild(t);
+      t.track.mode = 'showing';
+      applySubStyle();
+      return 'ok';
+    } catch (_) { return 'error'; }
+  }
+
+  function configureSubs(auto, lang, size, color, bg) {
+    st.subs = {auto: !!auto, lang: String(lang), size: +size, color: String(color), bg: +bg};
+    applySubStyle();
+    vids().forEach(autoSubs);
+    forward({__dmuVideo: 'subcfg', a: st.subs.auto, l: st.subs.lang, s: st.subs.size, c: st.subs.color, b: st.subs.bg});
+  }
+
   // Відео поверх інших вікон (Picture-in-Picture). Повертає: 'ok' | 'closed' | 'unsupported' | 'none'.
   function pip() {
     if (!document.pictureInPictureEnabled) return 'unsupported';
@@ -59,7 +114,7 @@
   }
 
   Object.defineProperty(window, '__dmuVideo', {
-    value: {configure: configure, pip: pip, state: st},
+    value: {configure: configure, configureSubs: configureSubs, addSubtitles: addSubtitles, pip: pip, state: st},
     enumerable: false, configurable: false, writable: false
   });
 
@@ -67,6 +122,7 @@
     var d = e.data;
     if (!d || d.__dmuVideo === undefined || e.source !== window.parent) return;
     if (d.__dmuVideo === 'cfg') configure(d.auto, d.rate, d.gestures);
+    if (d.__dmuVideo === 'subcfg') configureSubs(d.a, d.l, d.s, d.c, d.b);
   });
 
   // Швидкість: застосовуємо при готовності та початку відтворення (сайти часто скидають її самі).
@@ -74,6 +130,7 @@
     var v = e.target;
     if (!(v instanceof HTMLVideoElement)) return;
     if (st.rate !== 1 && v.playbackRate !== st.rate) { try { v.playbackRate = st.rate; } catch (_) {} }
+    if (e.type === 'loadedmetadata') { autoSubs(v); applySubStyle(); }
   }
   document.addEventListener('loadedmetadata', onMedia, true);
   document.addEventListener('playing', onMedia, true);
