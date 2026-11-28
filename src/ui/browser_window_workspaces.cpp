@@ -7,9 +7,15 @@
 #include "core/json_io.h"
 #include "net/download_manager.h"
 #include "privacy/site_utils.h"
+#include "net/filter_interceptor.h"
+#include "privacy/stats_store.h"
 #include "tabs/auto_group.h"
 
+#include <QActionGroup>
 #include <QColor>
+#include <QWebEngineScriptCollection>
+#include <QWebEngineProfile>
+#include <QWebEngineCookieStore>
 #include <QCursor>
 #include <QDateTime>
 #include <QDir>
@@ -136,8 +142,14 @@ void BrowserWindow::applyGroupStyle(BrowserTab *tab)
     if (index < 0) return;
     const auto group = groups_.get(groupOf(tab));
     QTabBar *bar = tabs_->tabBar();
-    bar->setTabTextColor(index, group ? groupPalette().at(group->color) : bar->palette().color(QPalette::WindowText));
-    if (group) bar->setTabToolTip(index, group->name + (group->category.isEmpty() ? QString() : QStringLiteral(" · ") + group->category));
+    // a group colours its tabs; a tab outside any group takes the colour of its container
+    const containers::Container *container = containerStore_.find(containerOf(tab));
+    bar->setTabTextColor(index, group ? groupPalette().at(group->color)
+                                      : container ? groupPalette().at(container->color) : bar->palette().color(QPalette::WindowText));
+    QString tip;
+    if (group) tip = group->name + (group->category.isEmpty() ? QString() : QStringLiteral(" · ") + group->category);
+    if (container) tip += (tip.isEmpty() ? QString() : QStringLiteral("\n")) + QStringLiteral("Контейнер: %1").arg(container->name);
+    bar->setTabToolTip(index, tip);
 }
 
 void BrowserWindow::addGroupMenu(QMenu *menu, BrowserTab *tab)
@@ -199,6 +211,17 @@ void BrowserWindow::addGroupMenu(QMenu *menu, BrowserTab *tab)
             scheduleSessionSave();
         });
         sub->addAction(QStringLiteral("Закрити групу"), this, [this, id = current->id] {
+            // remembered first, so that the whole group can be brought back from "Нещодавно закриті групи"
+            if (const auto info = groups_.get(id)) {
+                tabs::ClosedGroup closed{info->name, info->color, info->category, {}, QDateTime::currentMSecsSinceEpoch()};
+                for (int i = 0; i < tabs_->count(); ++i)
+                    if (BrowserTab *t = tabAt(i); t && groupOf(t) == id && !t->isInternal())
+                        closed.tabs.append({t->url().toString(QUrl::FullyEncoded), t->title()});
+                if (closedGroups_.add(closed) && !options_.isEphemeral()) {
+                    QSaveFile file(dataRoot_ + QStringLiteral("/closed_groups.json"));
+                    if (file.open(QIODevice::WriteOnly) && file.write(closedGroups_.toJson()) >= 0) file.commit();
+                }
+            }
             groups_.remove(id);
             for (int i = tabs_->count() - 1; i >= 0; --i)
                 if (BrowserTab *t = tabAt(i); t && groupOf(t) == id) closeTab(i);
@@ -285,6 +308,241 @@ void BrowserWindow::switchWorkspace(const QString &id)
     workspaces_.setActive(id);
     persistWorkspaces();
     scheduleSessionSave();
+}
+
+// ---------------------------------------------------------------- containers
+
+QList<QWebEngineProfile *> BrowserWindow::allProfiles() const
+{
+    QList<QWebEngineProfile *> list{profile_};
+    for (QWebEngineProfile *p : containerProfiles_) list.append(p);
+    return list;
+}
+
+QString BrowserWindow::containerOf(const BrowserTab *tab) const
+{
+    return tab ? tab->property("container").toString() : QString();
+}
+
+void BrowserWindow::saveContainers()
+{
+    if (options_.isEphemeral()) return;
+    QSaveFile file(dataRoot_ + QStringLiteral("/containers.json"));
+    if (file.open(QIODevice::WriteOnly) && file.write(containerStore_.toJson()) >= 0) file.commit();
+}
+
+// The profile of a container (created on first use) or the main profile. Containers have their own folder with
+// cookies, storage and cache; with "clear data on exit" they live in memory like the main profile.
+QWebEngineProfile *BrowserWindow::profileFor(const QString &containerId)
+{
+    if (containerId.isEmpty() || options_.isEphemeral() || options_.tor || !containerStore_.find(containerId)) return profile_;
+    if (QWebEngineProfile *existing = containerProfiles_.value(containerId)) return existing;
+    const bool memoryOnly = settings_.clearDataOnExit;
+    auto *profile = memoryOnly ? new QWebEngineProfile(this) : new QWebEngineProfile(QStringLiteral("dmu-") + containerId, this);
+    const QString root = profileRoot_ + QStringLiteral("/containers/") + containerId;
+    if (memoryOnly) {
+        profile->setHttpCacheType(QWebEngineProfile::MemoryHttpCache);
+        profile->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
+    } else {
+        QDir().mkpath(root + QStringLiteral("/cache"));
+        QDir().mkpath(root + QStringLiteral("/storage"));
+        profile->setPersistentStoragePath(root + QStringLiteral("/storage"));
+        profile->setCachePath(root + QStringLiteral("/cache"));
+        profile->setHttpCacheType(QWebEngineProfile::DiskHttpCache);
+        profile->setPersistentCookiesPolicy(QWebEngineProfile::AllowPersistentCookies);
+    }
+    containerProfiles_.insert(containerId, profile);
+    configureProfile(profile);
+    return profile;
+}
+
+// The same protections as the main profile: request filter, third-party cookie policy, downloads, scripts, settings.
+void BrowserWindow::configureProfile(QWebEngineProfile *profile)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    profile->setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
+#endif
+    profile->setUrlRequestInterceptor(filter_);
+    auto flag = blockThirdPartyCookies_;
+    privacy::PrivacyStatsStore *stats = privacyStats_;
+    profile->cookieStore()->setCookieFilter([flag, stats](const QWebEngineCookieStore::FilterRequest &request) {
+        if (stats && request.thirdParty) {
+            const QString page = privacy::siteOf(request.firstPartyUrl.host(QUrl::EncodeUnicode));
+            if (!page.isEmpty()) stats->noteCookie(page, request.origin.host(QUrl::EncodeUnicode));
+        }
+        return !(flag->load() && request.thirdParty);
+    });
+    connect(profile, &QWebEngineProfile::downloadRequested, downloads_, &DownloadManager::handleDownload);
+    applySettings();  // profile settings and the scripts (shield, extensions, video) for every profile, the new one included
+}
+
+void BrowserWindow::createContainer()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Новий контейнер"),
+        QStringLiteral("Назва (наприклад, Робота, Покупки, Банк):"), QLineEdit::Normal, {}, &ok);
+    if (!ok) return;
+    const QString id = containerStore_.add(name, containerStore_.count());
+    if (id.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Контейнер не створено: порожня або повторювана назва, або вже %1 контейнерів.")
+                                 .arg(containers::ContainerStore::MaxContainers));
+        return;
+    }
+    saveContainers();
+    openTab(QUrl(), false, true, id);
+}
+
+void BrowserWindow::deleteContainer(const QString &id)
+{
+    const containers::Container *container = containerStore_.find(id);
+    if (!container) return;
+    int open = 0;
+    for (int i = 0; i < tabs_->count(); ++i) open += containerOf(tabAt(i)) == id ? 1 : 0;
+    if (QMessageBox::question(this, QStringLiteral("DMU"),
+            QStringLiteral("Видалити контейнер «%1» разом з його cookie та даними сайтів?%2").arg(container->name,
+                open ? QStringLiteral("\nЙого відкриті вкладки (%1) буде закрито.").arg(open) : QString()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    for (int i = tabs_->count() - 1; i >= 0; --i) {
+        if (containerOf(tabAt(i)) == id) closeTab(i);
+    }
+    if (tabs_->count() == 0) openTab(QUrl());
+    if (QWebEngineProfile *profile = containerProfiles_.value(id)) {
+        profile->cookieStore()->deleteAllCookies();
+        profile->clearHttpCache();
+    }
+    containerStore_.remove(id);  // the folder is deleted at the next start: it is locked while the profile lives
+    saveContainers();
+    statusBar()->showMessage(QStringLiteral("Контейнер видалено"), StatusMs);
+}
+
+void BrowserWindow::buildContainersMenu(QMenu *menu)
+{
+    connect(menu, &QMenu::aboutToShow, this, [this, menu] {
+        menu->clear();
+        const bool usable = !options_.isEphemeral() && !options_.tor && !options_.isApp();
+        if (!usable) {
+            menu->addAction(QStringLiteral("Недоступно в приватному, Tor-вікні й застосунку"))->setEnabled(false);
+            return;
+        }
+        for (const containers::Container &c : containerStore_.items()) {
+            QMenu *sub = menu->addMenu(QStringLiteral("● ") + c.name);
+            sub->addAction(QStringLiteral("Нова вкладка"), this, [this, id = c.id] { openTab(QUrl(), false, true, id); });
+            sub->addAction(QStringLiteral("Відкрити цю сторінку тут"), this, [this, id = c.id] {
+                BrowserTab *tab = currentTab();
+                if (!tab || tab->isInternal()) return;
+                const QUrl url = tab->isReader() ? tab->readerOrigin() : tab->url();
+                if (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https")) openTab(url, false, false, id);
+            });
+            if (const BrowserTab *tab = currentTab(); tab && !containers::ContainerStore::siteForHost(tab->url().host()).isEmpty()) {
+                const QString site = containers::ContainerStore::siteForHost(tab->url().host());
+                QAction *rule = sub->addAction(QStringLiteral("Завжди відкривати %1 тут").arg(site));
+                rule->setCheckable(true);
+                rule->setChecked(containerStore_.ruleFor(site) == c.id);
+                connect(rule, &QAction::triggered, this, [this, site, id = c.id](bool on) {
+                    if (on) containerStore_.setRule(site, id); else containerStore_.removeRule(site);
+                    saveContainers();
+                    statusBar()->showMessage(on ? QStringLiteral("%1 відкриватиметься в цьому контейнері").arg(site)
+                                                : QStringLiteral("Правило для %1 прибрано").arg(site), StatusMs);
+                });
+            }
+            sub->addSeparator();
+            sub->addAction(QStringLiteral("Видалити контейнер…"), this, [this, id = c.id] { deleteContainer(id); });
+        }
+        if (containerStore_.count() == 0) menu->addAction(QStringLiteral("Контейнерів ще немає"))->setEnabled(false);
+        menu->addSeparator();
+        if (const BrowserTab *tab = currentTab(); tab && !containerStore_.ruleFor(tab->url().host()).isEmpty()) {
+            const QString site = containers::ContainerStore::siteForHost(tab->url().host());
+            menu->addAction(QStringLiteral("Не прив’язувати %1 до контейнера").arg(site), this, [this, site] {
+                containerStore_.removeRule(site);
+                saveContainers();
+            });
+        }
+        menu->addAction(QStringLiteral("Новий контейнер…"), this, [this] { createContainer(); });
+    });
+}
+
+// ---------------------------------------------------------------- archive of old tabs
+
+void BrowserWindow::saveTabArchive()
+{
+    if (options_.isEphemeral()) return;
+    QSaveFile file(dataRoot_ + QStringLiteral("/tab_archive.json"));
+    if (file.open(QIODevice::WriteOnly) && file.write(tabArchive_.toJson()) >= 0) file.commit();
+}
+
+void BrowserWindow::setArchiveDays(int days)
+{
+    userSettings_.tabArchiveDays = days;
+    settings_ = applyPolicy(userSettings_, policy_);
+    saveSettings(dataRoot_ + QStringLiteral("/settings.ini"), userSettings_);
+    statusBar()->showMessage(days > 0 ? QStringLiteral("Вкладки без використання понад %1 дн. архівуватимуться").arg(days)
+                                      : QStringLiteral("Автоархівацію вимкнено"), StatusMs);
+    if (days > 0) archiveStaleTabs(false);
+}
+
+// Closes the tabs that have not been used for a long time and keeps them in the archive (search / reopen).
+void BrowserWindow::archiveStaleTabs(bool manual)
+{
+    if (options_.isEphemeral()) return;
+    const int days = settings_.tabArchiveDays > 0 ? settings_.tabArchiveDays : (manual ? 7 : 0);
+    if (days <= 0) return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QList<tabs::StaleCandidate> candidates;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        const BrowserTab *tab = tabAt(i);
+        candidates.append(tab ? tabs::StaleCandidate{tab->url().toString(QUrl::FullyEncoded), tab->isPinned(), tab == currentTab(),
+                                                     tab->isInternal(), tab->lastActiveMs()}
+                              : tabs::StaleCandidate{{}, false, true, true, 0});
+    }
+    QList<int> stale = tabs::selectStaleTabs(candidates, now, days);
+    if (stale.isEmpty()) {
+        if (manual) statusBar()->showMessage(QStringLiteral("Немає вкладок, не використаних понад %1 дн.").arg(days), StatusMs);
+        return;
+    }
+    if (tabs_->count() - stale.size() < 1) stale.removeLast();  // the window always keeps a tab
+    int archived = 0;
+    for (int k = stale.size() - 1; k >= 0; --k) {  // from the end: indexes stay valid while tabs close
+        BrowserTab *tab = tabAt(stale.at(k));
+        if (!tab) continue;
+        QString groupName;
+        if (const auto info = groups_.get(groupOf(tab))) groupName = info->name;
+        if (tabArchive_.add({tab->url().toString(QUrl::FullyEncoded), tab->title(), groupName, now, tab->lastActiveMs()})) {
+            closeTab(stale.at(k));
+            ++archived;
+        }
+    }
+    if (archived > 0) {
+        saveTabArchive();
+        statusBar()->showMessage(QStringLiteral("Заархівовано вкладок: %1 (Дані та синхронізація → Архів вкладок)").arg(archived), StatusMs);
+    }
+}
+
+void BrowserWindow::reopenClosedGroup(int index)
+{
+    const auto closed = closedGroups_.take(index);
+    if (!closed) return;
+    if (!options_.isEphemeral()) {
+        QSaveFile file(dataRoot_ + QStringLiteral("/closed_groups.json"));
+        if (file.open(QIODevice::WriteOnly) && file.write(closedGroups_.toJson()) >= 0) file.commit();
+    }
+    const auto created = groups_.create(closed->name, closed->color, closed->category);
+    const int groupId = created ? created->id : tabs::NoGroup;
+    BrowserTab *first = nullptr;
+    for (const auto &t : closed->tabs) {
+        BrowserTab *tab = openTab(QUrl(), true, false);
+        if (!tab) break;
+        tab->setDeferredUrl(QUrl(t.first));
+        tab->setProperty(GroupProperty, groupId);
+        refreshTabLabel(tab);
+        applyGroupStyle(tab);
+        if (!first) first = tab;
+    }
+    if (first) {
+        tabs_->setCurrentIndex(tabs_->indexOf(first));
+        activateCurrentTab();
+    }
+    scheduleSessionSave();
+    statusBar()->showMessage(QStringLiteral("Групу «%1» відновлено: %2 вкладок").arg(closed->name).arg(closed->tabs.size()), StatusMs);
 }
 
 // ---------------------------------------------------------------- automatic grouping

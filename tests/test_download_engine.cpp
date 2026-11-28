@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QTcpServer>
+#include "net/list_updater.h"
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -321,6 +322,66 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(state(b, id, dl::State::Completed), 25000);
         QCOMPARE(readAll(cur(b, id).location), server_.body);
     }
+    void listUpdaterDownloadsFailsAndQueues()
+    {
+        TestServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        server.body = "||ads.example^\n##.banner\n";
+        ListUpdater updater;
+        updater.setAllowLoopbackHttp(true);
+        QSignalSpy done(&updater, &ListUpdater::finished);
+        updater.fetch("a", server.url("list.txt"));
+        updater.fetch("b", server.url("again.txt"));  // queued behind the first
+        QVERIFY(updater.isBusy());
+        QTRY_COMPARE(done.count(), 2);
+        QCOMPARE(done.at(0).at(0).toString(), QString("a"));
+        QVERIFY(done.at(0).at(1).toBool());
+        QCOMPARE(done.at(0).at(2).toByteArray(), server.body);
+        QCOMPARE(done.at(1).at(0).toString(), QString("b"));
+        QVERIFY(done.at(1).at(1).toBool());
+        QTRY_VERIFY(!updater.isBusy());
+
+        done.clear();
+        server.status = 404;
+        updater.fetch("c", server.url("missing.txt"));
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(!done.at(0).at(1).toBool());
+        QVERIFY(done.at(0).at(2).toByteArray().isEmpty());
+        QVERIFY(done.at(0).at(3).toString().contains("404"));
+
+        done.clear();
+        server.status = 200;
+        server.body = QByteArray(5000, 'x');
+        updater.setMaxBytes(1000);  // oversized lists are cut off
+        updater.fetch("d", server.url("big.txt"));
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(!done.at(0).at(1).toBool());
+        QVERIFY(done.at(0).at(3).toString().contains("завеликий"));
+
+        done.clear();
+        server.body.clear();
+        updater.setMaxBytes(ListUpdater::DefaultMaxBytes);
+        updater.fetch("e", server.url("empty.txt"));
+        QTRY_COMPARE(done.count(), 1);
+        QVERIFY(!done.at(0).at(1).toBool());
+
+        done.clear();
+        server.close();  // nobody is listening any more
+        updater.fetch("f", QUrl("http://127.0.0.1:1/x"));
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 20000);
+        QVERIFY(!done.at(0).at(1).toBool());
+
+        // without the test switch only public https addresses are fetched; the answer still arrives
+        ListUpdater strict;
+        QSignalSpy refused(&strict, &ListUpdater::finished);
+        strict.fetch("g", QUrl("http://127.0.0.1:80/x"));
+        strict.fetch("h", QUrl("https://192.168.0.1/x"));
+        strict.fetch("i", QUrl("file:///etc/passwd"));
+        QTRY_COMPARE(refused.count(), 3);
+        for (int i = 0; i < 3; ++i) QVERIFY(!refused.at(i).at(1).toBool());
+        QVERIFY(!strict.isBusy());
+    }
+
 };
 
 QTEST_MAIN(DownloadEngineTest)

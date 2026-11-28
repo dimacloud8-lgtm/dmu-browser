@@ -164,6 +164,7 @@ bool BrowserPage::acceptNavigationRequest(const QUrl &url, NavigationType type,
         QTimer::singleShot(0, this, [this, url] { showInternalHtml(blockedPageHtml(url)); });
         return false;
     }
+    if (navigationHook_ && navigationHook_(url, type)) return false;
     if (handleSafety(url)) return false;
     applyCosmetic(url);
     return true;

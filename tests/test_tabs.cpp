@@ -1,4 +1,5 @@
 #include "tabs/auto_group.h"
+#include "tabs/tab_archive.h"
 #include "tabs/offline_catalog.h"
 #include "tabs/split_layout.h"
 #include "tabs/tab_groups.h"
@@ -164,6 +165,84 @@ private slots:
         QCOMPARE(mail[0].tabs.size(), 3);
         QCOMPARE(topicOfSite("youtube.com"), QString("Відео"));
         QVERIFY(topicOfSite("unknown.example").isEmpty());
+    }
+
+    void staleTabsAreChosenCarefully()
+    {
+        const qint64 day = 24 * 3600 * 1000, now = 100 * day;
+        const QList<StaleCandidate> tabs{
+            {"https://old.example/", false, false, false, now - 10 * day},        // 0: stale
+            {"https://new.example/", false, false, false, now - 2 * day},         // 1: recent
+            {"https://pinned.example/", true, false, false, now - 30 * day},      // 2: pinned
+            {"https://current.example/", false, true, false, now - 30 * day},     // 3: selected
+            {"about:blank", false, false, true, now - 30 * day},                  // 4: internal
+            {"https://unknown.example/", false, false, false, 0},                 // 5: unknown last use
+            {"file:///c:/a.html", false, false, false, now - 30 * day},           // 6: not a web page
+            {"https://edge.example/", false, false, false, now - 7 * day}};       // 7: exactly the limit
+        QCOMPARE(selectStaleTabs(tabs, now, 7), (QList<int>{0, 7}));
+        QCOMPARE(selectStaleTabs(tabs, now, 14), (QList<int>{}));
+        QCOMPARE(selectStaleTabs(tabs, now, 3), (QList<int>{0, 7}));
+        QVERIFY(selectStaleTabs(tabs, now, 0).isEmpty());                         // off
+        QVERIFY(selectStaleTabs(tabs, now, -5).isEmpty());
+        QVERIFY(selectStaleTabs({{"https://future.example/", false, false, false, now + day}}, now, 1).isEmpty());  // clock went back
+    }
+
+    void tabArchiveStoresSearchesAndLimits()
+    {
+        TabArchive archive;
+        QVERIFY(!archive.add({"javascript:1", "x", "", 1, 1}));
+        QVERIFY(!archive.add({"file:///x", "x", "", 1, 1}));
+        QVERIFY(archive.add({"https://a.example/p", "  Rust   book ", "Read", 10, 5}));
+        QVERIFY(archive.add({"https://b.example/q", "Qt docs", "", 20, 6}));
+        QVERIFY(archive.add({"https://a.example/p", "Rust book (2)", "", 30, 7}));  // same address: refreshed, moved up
+        QCOMPARE(archive.count(), 2);
+        QCOMPARE(archive.recent(5).first().title, QString("Rust book (2)"));
+        QCOMPARE(archive.search("rust", 10).size(), 1);
+        QCOMPARE(archive.search("QT  DOCS", 10).size(), 1);                          // every word, any order, any case
+        QCOMPARE(archive.search("b.example", 10).size(), 1);                         // address is searched too
+        QVERIFY(archive.search("nothing", 10).isEmpty());
+        QCOMPARE(archive.search("", 10).size(), 2);
+        QCOMPARE(archive.search("", 1).size(), 1);
+        QVERIFY(archive.remove("https://b.example/q"));
+        QVERIFY(!archive.remove("https://b.example/q"));
+        TabArchive loaded;
+        QVERIFY(loaded.loadJson(archive.toJson()));
+        QCOMPARE(loaded.count(), 1);
+        QCOMPARE(loaded.recent(1).first().lastActiveMs, qint64(7));
+        QVERIFY(!loaded.loadJson("nonsense"));
+        QVERIFY(loaded.loadJson("{\"v\":1,\"tabs\":[{\"url\":\"javascript:alert(1)\"},{\"url\":\"https://ok.example/\",\"title\":\"ok\"},7]}"));
+        QCOMPARE(loaded.count(), 1);                                                  // only web addresses survive
+        for (int i = 0; i < TabArchive::MaxEntries + 40; ++i) archive.add({QString("https://h%1.example/").arg(i), "t", "", i, i});
+        QCOMPARE(archive.count(), TabArchive::MaxEntries);
+        QCOMPARE(archive.recent(1).first().url, QString("https://h%1.example/").arg(TabArchive::MaxEntries + 39));
+    }
+
+    void closedGroupsKeepTabsAndOrder()
+    {
+        ClosedGroups groups;
+        QVERIFY(!groups.add({"Empty", 1, "", {}, 1}));
+        QVERIFY(!groups.add({"Junk", 1, "", {{"javascript:1", "x"}, {"file:///x", "y"}}, 1}));
+        QVERIFY(groups.add({"  Work  ", 3, "dev", {{"https://a.example/", "A"}, {"javascript:1", "bad"}, {"https://b.example/", " B  tab "}}, 100}));
+        QVERIFY(groups.add({"", 99, "", {{"https://c.example/", "C"}}, 200}));
+        QCOMPARE(groups.count(), 2);
+        QCOMPARE(groups.groups().first().name, QString("Група"));                    // newest first, empty name replaced
+        QCOMPARE(groups.groups().first().color, 15);                                  // colour clamped
+        QCOMPARE(groups.groups().at(1).tabs.size(), 2);                               // the junk tab was dropped
+        QCOMPARE(groups.groups().at(1).tabs.at(1).second, QString("B tab"));
+        ClosedGroups loaded;
+        QVERIFY(loaded.loadJson(groups.toJson()));
+        QCOMPARE(loaded.count(), 2);
+        QCOMPARE(loaded.groups().first().closedAtMs, qint64(200));
+        QCOMPARE(loaded.groups().at(1).name, QString("Work"));
+        const auto taken = loaded.take(1);
+        QVERIFY(taken);
+        QCOMPARE(taken->name, QString("Work"));
+        QCOMPARE(loaded.count(), 1);                                                  // reopened groups leave the list
+        QVERIFY(!loaded.take(5));
+        QVERIFY(!loaded.take(-1));
+        for (int i = 0; i < ClosedGroups::MaxGroups + 5; ++i) groups.add({QString("G%1").arg(i), 0, "", {{"https://x.example/", "x"}}, 300 + i});
+        QCOMPARE(groups.count(), ClosedGroups::MaxGroups);
+        QVERIFY(!loaded.loadJson("{}"));
     }
 
     void splitLayout()

@@ -33,6 +33,11 @@ public:
     // Element-hiding filters; the CSS for the host of every main-frame navigation is injected before the page renders.
     void setCosmeticFilters(const privacy::CosmeticFilters *filters) { cosmetic_ = filters; }
 
+    // Called before a main-frame navigation proceeds; returning true means the hook handled it (e.g. moved it to a
+    // container) and the page must not load it.
+    using NavigationHook = std::function<bool(const QUrl &, NavigationType)>;
+    void setNavigationHook(NavigationHook hook) { navigationHook_ = std::move(hook); }
+
     // Application mode: links to other sites open in the normal browser, the application stays on its own site.
     void setAppUrl(const QUrl &url) { appUrl_ = url; }
 
@@ -53,6 +58,7 @@ protected:
                                   const QString &sourceId) override;
 
 private:
+    NavigationHook navigationHook_;
     QUrl appUrl_;
     bool handleSafety(const QUrl &url);  // true: the navigation is handled (warning shown or override processed)
     void applyCosmetic(const QUrl &url);

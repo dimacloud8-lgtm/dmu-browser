@@ -41,6 +41,7 @@
 #include "start_page.h"
 #include "tab_widget.h"
 #include "reading_center.h"
+#include "subscriptions_dialog.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -55,6 +56,11 @@
 #include <QDir>
 #include <QDateTime>
 #include <QFile>
+#include <memory>
+#include <QActionGroup>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QTemporaryFile>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -340,7 +346,37 @@ void BrowserWindow::setupProfile()
     profile_->setUrlRequestInterceptor(filter_);
     cosmetic_.loadFromFile(dataRoot_ + QStringLiteral("/filters/cosmetic.txt"));
     safety_.loadFromFile(dataRoot_ + QStringLiteral("/filters/malicious.txt"));
-    if (!options_.isEphemeral()) forgetSites_.loadFromFile(dataRoot_ + QStringLiteral("/forget_sites.json"));
+    if (!options_.isEphemeral()) {
+        forgetSites_.loadFromFile(dataRoot_ + QStringLiteral("/forget_sites.json"));
+        QFile library(dataRoot_ + QStringLiteral("/video_library.json"));
+        if (library.open(QIODevice::ReadOnly) && library.size() <= 8 * 1024 * 1024) videoLibrary_.loadJson(library.readAll());
+        QFile subs(dataRoot_ + QStringLiteral("/filters/subscriptions.json"));
+        if (subs.open(QIODevice::ReadOnly) && subs.size() <= 1024 * 1024) subscriptions_.loadJson(subs.readAll());
+        QFile containerFile(dataRoot_ + QStringLiteral("/containers.json"));
+        if (containerFile.open(QIODevice::ReadOnly) && containerFile.size() <= 1024 * 1024) containerStore_.loadJson(containerFile.readAll());
+        const QStringList doomed = containerStore_.takePendingDeletes();  // removed last time: their folders can go now
+        for (const QString &id : doomed) {
+            if (containers::ContainerStore::isValidId(id)) QDir(profileRoot_ + QStringLiteral("/containers/") + id).removeRecursively();
+        }
+        if (!doomed.isEmpty()) saveContainers();
+        QFile archiveFile(dataRoot_ + QStringLiteral("/tab_archive.json"));
+        if (archiveFile.open(QIODevice::ReadOnly) && archiveFile.size() <= 8 * 1024 * 1024) tabArchive_.loadJson(archiveFile.readAll());
+        QFile groupsFile(dataRoot_ + QStringLiteral("/closed_groups.json"));
+        if (groupsFile.open(QIODevice::ReadOnly) && groupsFile.size() <= 4 * 1024 * 1024) closedGroups_.loadJson(groupsFile.readAll());
+        archiveTimer_ = new QTimer(this);  // inactive tabs are archived every hour and shortly after the start
+        connect(archiveTimer_, &QTimer::timeout, this, [this] { archiveStaleTabs(false); });
+        archiveTimer_->start(3600 * 1000);
+        QTimer::singleShot(45000, this, [this] { archiveStaleTabs(false); });
+        listUpdater_ = new ListUpdater(this);
+        connect(listUpdater_, &ListUpdater::finished, this, &BrowserWindow::applySubscription);
+        subscriptionTimer_ = new QTimer(this);  // due lists are fetched shortly after start and then every 15 minutes
+        connect(subscriptionTimer_, &QTimer::timeout, this, [this] { updateSubscriptions(false); });
+        subscriptionTimer_->start(15 * 60 * 1000);
+        QTimer::singleShot(20000, this, [this] { updateSubscriptions(false); });
+        videoTimer_ = new QTimer(this);  // the position of the playing video is remembered every few seconds
+        connect(videoTimer_, &QTimer::timeout, this, &BrowserWindow::sampleVideo);
+        videoTimer_->start(5000);
+    }
 
     auto flag = blockThirdPartyCookies_;
     privacy::PrivacyStatsStore *stats = privacyStats_;
@@ -362,7 +398,7 @@ void BrowserWindow::applySettings()
     filter_->setOptions({settings_.httpsOnly, settings_.sendGpc, settings_.blockTrackers},
                         settings_.httpsExceptions + sessionHttpHosts_);
     *blockThirdPartyCookies_ = settings_.blockThirdPartyCookies;
-    applyProfileSettings(profile_->settings(), options_.tor, settings_.webglEnabled);
+    for (QWebEngineProfile *profile : allProfiles()) applyProfileSettings(profile->settings(), options_.tor, settings_.webglEnabled);
     downloads_->setConfig({policy_.allowDownloads,
                            settings_.askDownloadLocation,
                            settings_.advancedDownloads,
@@ -377,10 +413,12 @@ void BrowserWindow::applySettings()
 // Fingerprint / geolocation shield: runs at document start in every frame (see resources/js/fingerprint.js).
 void BrowserWindow::applyShield()
 {
-    QWebEngineScriptCollection *collection = profile_->scripts();
     const QString name = QStringLiteral("dmu-shield");
-    for (const QWebEngineScript &script : collection->toList()) {
-        if (script.name() == name) collection->remove(script);
+    for (QWebEngineProfile *profile : allProfiles()) {
+        QWebEngineScriptCollection *collection = profile->scripts();
+        for (const QWebEngineScript &script : collection->toList()) {
+            if (script.name() == name) collection->remove(script);
+        }
     }
     if (!settings_.fingerprintProtection && !settings_.approximateLocation) return;
 
@@ -396,7 +434,7 @@ void BrowserWindow::applyShield()
     script.setInjectionPoint(QWebEngineScript::DocumentCreation);
     script.setWorldId(QWebEngineScript::MainWorld);  // it must replace the page's own APIs
     script.setRunsOnSubFrames(true);
-    collection->insert(script);
+    for (QWebEngineProfile *profile : allProfiles()) profile->scripts()->insert(script);
 }
 
 void BrowserWindow::sweepPermissions()
@@ -409,10 +447,12 @@ void BrowserWindow::sweepPermissions()
 
 void BrowserWindow::applyExtensions()
 {
-    QWebEngineScriptCollection *collection = profile_->scripts();
     const QString prefix = QStringLiteral("dmu-ext:");
-    for (const QWebEngineScript &script : collection->toList()) {
-        if (script.name().startsWith(prefix)) collection->remove(script);
+    for (QWebEngineProfile *profile : allProfiles()) {
+        QWebEngineScriptCollection *collection = profile->scripts();
+        for (const QWebEngineScript &script : collection->toList()) {
+            if (script.name().startsWith(prefix)) collection->remove(script);
+        }
     }
     if (!extensions_ || !settings_.extensionsEnabled) return;
 
@@ -425,7 +465,7 @@ void BrowserWindow::applyExtensions()
             : QWebEngineScript::Deferred);
         script.setWorldId(QWebEngineScript::ApplicationWorld);  // isolated from the page's own JS
         script.setRunsOnSubFrames(item.allFrames);
-        collection->insert(script);
+        for (QWebEngineProfile *profile : allProfiles()) profile->scripts()->insert(script);
     }
 }
 
@@ -605,6 +645,51 @@ void BrowserWindow::setupActions()
 
     QMenu *dataMenu = menu->addMenu(QStringLiteral("Дані та синхронізація"));
     addTo(dataMenu, createAction("Робочі простори…", QKeySequence(), [this] { showWorkspacesMenu(); }));
+    QMenu *archiveMenu = dataMenu->addMenu(QStringLiteral("Архів вкладок"));
+    connect(archiveMenu, &QMenu::aboutToShow, this, [this, archiveMenu] {
+        archiveMenu->clear();
+        archiveMenu->addAction(QStringLiteral("Архівувати неактивні вкладки зараз"), this, [this] { archiveStaleTabs(true); });
+        QMenu *days = archiveMenu->addMenu(QStringLiteral("Автоархівація"));
+        auto *group = new QActionGroup(days);
+        for (const auto &choice : {QPair<QString, int>{QStringLiteral("Вимкнено"), 0}, {QStringLiteral("Через 3 дні"), 3},
+                                   {QStringLiteral("Через 7 днів"), 7}, {QStringLiteral("Через 14 днів"), 14}, {QStringLiteral("Через 30 днів"), 30}}) {
+            QAction *a = days->addAction(choice.first);
+            a->setCheckable(true);
+            a->setChecked(settings_.tabArchiveDays == choice.second);
+            group->addAction(a);
+            connect(a, &QAction::triggered, this, [this, d = choice.second] { setArchiveDays(d); });
+        }
+        archiveMenu->addSeparator();
+        archiveMenu->addAction(QStringLiteral("Знайти в архіві…"), this, [this] {
+            bool ok = false;
+            const QString query = QInputDialog::getText(this, QStringLiteral("Архів вкладок"), QStringLiteral("Що шукати (слова з назви чи адреси):"), QLineEdit::Normal, {}, &ok);
+            if (!ok) return;
+            QMenu results;
+            for (const tabs::ArchivedTab &t : tabArchive_.search(query, 25)) {
+                const QString title = t.title.isEmpty() ? QUrl(t.url).host() : t.title;
+                results.addAction(title.left(70), this, [this, url = t.url] { openTab(QUrl(url)); tabArchive_.remove(url); saveTabArchive(); });
+            }
+            if (results.isEmpty()) results.addAction(QStringLiteral("Нічого не знайдено"))->setEnabled(false);
+            results.exec(QCursor::pos());
+        });
+        archiveMenu->addSeparator();
+        const auto recent = tabArchive_.recent(20);
+        if (recent.isEmpty()) archiveMenu->addAction(QStringLiteral("Архів порожній"))->setEnabled(false);
+        for (const tabs::ArchivedTab &t : recent) {
+            const QString title = t.title.isEmpty() ? QUrl(t.url).host() : t.title;
+            archiveMenu->addAction(title.left(70), this, [this, url = t.url] { openTab(QUrl(url)); tabArchive_.remove(url); saveTabArchive(); });
+        }
+    });
+    QMenu *closedGroupsMenu = dataMenu->addMenu(QStringLiteral("Нещодавно закриті групи"));
+    connect(closedGroupsMenu, &QMenu::aboutToShow, this, [this, closedGroupsMenu] {
+        closedGroupsMenu->clear();
+        const auto groups = closedGroups_.groups();
+        if (groups.isEmpty()) closedGroupsMenu->addAction(QStringLiteral("Немає закритих груп"))->setEnabled(false);
+        for (int i = 0; i < groups.size(); ++i) {
+            closedGroupsMenu->addAction(QStringLiteral("%1 — %2 вкладок").arg(groups.at(i).name).arg(groups.at(i).tabs.size()), this, [this, i] { reopenClosedGroup(i); });
+        }
+    });
+    buildContainersMenu(menu->addMenu(QStringLiteral("Контейнери (ізольовані cookie)")));
     addTo(dataMenu, createAction("Зберегти сесію у файл…", {}, [this] { saveSessionToFile(); }));
     addTo(dataMenu, createAction("Відкрити сесію з файлу…", {}, [this] { openSessionFromFile(); }));
     addTo(dataMenu, createAction("Хмарна синхронізація…", QKeySequence(), [this] { showSyncDialog(); }))->setEnabled(syncService_ != nullptr);
@@ -632,6 +717,7 @@ void BrowserWindow::setupActions()
         forgetAction_->setEnabled(usable);
         forgetAction_->setChecked(usable && forgetSites_.containsUrl(tab->url()));
     });
+    addTo(privacyMenu, createAction("Списки фільтрів (автооновлення)…", {}, [this] { showSubscriptions(); }));
     addTo(privacyMenu, createAction("Імпорт списку шкідливих сайтів…", {}, [this] { importMaliciousList(); }));
     addTo(privacyMenu, createAction("Очистити дані перегляду…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Delete), [this] {
         const auto answer = QMessageBox::question(this, "DMU", "Видалити cookies, кеш та історію?",
@@ -704,7 +790,7 @@ BrowserTab *BrowserWindow::tabAt(int index) const
     return qobject_cast<BrowserTab *>(tabs_->widget(index));
 }
 
-BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startPage)
+BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startPage, const QString &container)
 {
     if (tabs_->count() >= MaximumTabs) {
         statusBar()->showMessage(QStringLiteral("Досягнуто ліміт вкладок."), StatusTimeoutMs);
@@ -712,7 +798,7 @@ BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startP
     }
 
     TabServices services;
-    services.profile = profile_;
+    services.profile = profileFor(container);
     services.policy = &policy_;
     services.prompter = prompter_;
     services.stats = privacyStats_;
@@ -720,12 +806,39 @@ BrowserTab *BrowserWindow::openTab(const QUrl &url, bool background, bool startP
     services.safety = &safety_;
     services.appUrl = options_.appUrl;
     services.devToolsAllowed = policy_.allowDevTools;
-    services.windowFactory = [this](QWebEnginePage::WebWindowType type) -> QWebEnginePage * {
-        BrowserTab *tab = openTab(QUrl(), type == QWebEnginePage::WebBrowserBackgroundTab, false);
+    // Rules "site -> container": a typed address or a clicked link to such a site opens in its container. Pop-ups
+    // (sign-in windows) never move, so they keep their opener; reloads and history navigation stay where they are.
+    auto holder = std::make_shared<QPointer<BrowserTab>>();
+    services.navigationHook = [this, container, holder](const QUrl &url, QWebEnginePage::NavigationType type) {
+        if (options_.isEphemeral() || options_.tor || options_.isApp() || containerStore_.ruleCount() == 0) return false;
+        const QString scheme = url.scheme().toLower();
+        if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return false;
+        using Nav = containers::ContainerStore::Navigation;
+        const Nav how = type == QWebEnginePage::NavigationTypeTyped ? Nav::Typed
+                      : type == QWebEnginePage::NavigationTypeLinkClicked ? Nav::LinkClicked : Nav::Other;
+        const bool popup = *holder && holder->data()->property("popup").toBool();
+        const QString target = containerStore_.redirectTarget(url.host(), container, popup, how);
+        if (target.isEmpty()) return false;
+        QPointer<BrowserTab> origin = *holder;
+        QTimer::singleShot(0, this, [this, url, target, origin] {
+            openTab(url, false, false, target);
+            // an empty tab that only served to type the address is not left behind
+            if (origin && tabs_->count() > 1 && (origin->isInternal() || origin->url().isEmpty() || origin->url() == QUrl(QStringLiteral("about:blank")))) {
+                closeTab(tabs_->indexOf(origin));
+            }
+        });
+        return true;
+    };
+    services.windowFactory = [this, container](QWebEnginePage::WebWindowType type) -> QWebEnginePage * {
+        // a pop-up (sign-in windows!) stays in the container of the page that opened it
+        BrowserTab *tab = openTab(QUrl(), type == QWebEnginePage::WebBrowserBackgroundTab, false, container);
+        if (tab && (type == QWebEnginePage::WebDialog || type == QWebEnginePage::WebBrowserWindow)) tab->setProperty("popup", true);
         return tab ? tab->page() : nullptr;
     };
 
     auto *tab = new BrowserTab(services, tabs_);
+    if (!container.isEmpty() && containerStore_.find(container)) tab->setProperty("container", container);
+    *holder = tab;
     tab->setAddressResolver([this](const QString &text) { return url::fromUserInput(text, settings_.searchEngine); });
     connect(tab, &BrowserTab::splitStateChanged, this, [this, tab](bool open) {
         if (tab == currentTab()) splitButton_->setChecked(open);
@@ -765,6 +878,7 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (tab == currentTab()) refreshTranslateBar();
         onTabLoadFinished(tab, ok);
         if (tab == currentTab()) refreshReadingCenter();
+        if (ok) resumeVideo(tab);
     });
     connect(tab->view(), &QWebEngineView::loadStarted, this, [this, tab] {
         if (tab == currentTab()) { refreshTranslateBar(); updateReaderButton(); }
@@ -1235,11 +1349,15 @@ void BrowserWindow::startInitialTabs()
         int current = 0;
         QStringList pinned;
         const QStringList urls = loadSession(&current, &pinned);
+        const QJsonObject sessionObject = readJsonFile(sessionPath()).value_or(QJsonDocument()).object();
+        const QJsonObject activity = sessionObject.value("active").toObject();
+        const QJsonObject containerOfUrl = sessionObject.value("containers").toObject();
         for (const QString &entry : urls) {
-            // Restored tabs load only when they are shown for the first time.
-            if (BrowserTab *tab = openTab(QUrl(), true, false)) {
+            // Restored tabs load only when they are shown for the first time (in their container, if they had one).
+            if (BrowserTab *tab = openTab(QUrl(), true, false, containerOfUrl.value(entry).toString())) {
                 tab->setDeferredUrl(QUrl(entry));
                 if (pinned.removeOne(entry)) tab->setPinned(true);
+                if (activity.contains(entry)) tab->setLastActiveMs(static_cast<qint64>(activity.value(entry).toDouble()));
                 refreshTabLabel(tab);
             }
         }
@@ -1459,6 +1577,82 @@ void BrowserWindow::installAsApp()
     else QMessageBox::warning(this, QStringLiteral("DMU"), QStringLiteral("Не вдалося створити ярлик застосунку."));
 }
 
+void BrowserWindow::saveSubscriptions()
+{
+    if (options_.isEphemeral()) return;
+    QSaveFile file(dataRoot_ + QStringLiteral("/filters/subscriptions.json"));
+    QDir().mkpath(QFileInfo(file.fileName()).absolutePath());
+    if (file.open(QIODevice::WriteOnly) && file.write(subscriptions_.toJson()) >= 0) file.commit();
+}
+
+void BrowserWindow::showSubscriptions()
+{
+    if (options_.isEphemeral()) {
+        QMessageBox::information(this, QStringLiteral("DMU"), QStringLiteral("У приватному вікні списки не оновлюються."));
+        return;
+    }
+    SubscriptionsDialog dialog(subscriptions_, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    subscriptions_ = dialog.result();
+    saveSubscriptions();
+    updateSubscriptions(dialog.updateNowRequested());
+}
+
+// Starts the downloads of the lists that are due (or of all enabled ones when the user asked for it).
+void BrowserWindow::updateSubscriptions(bool all)
+{
+    if (!listUpdater_ || options_.isEphemeral() || options_.tor || listUpdater_->isBusy()) return;
+    QStringList ids = all ? QStringList() : subscriptions_.dueIds(QDateTime::currentMSecsSinceEpoch());
+    if (all) {
+        for (const privacy::Subscription &s : subscriptions_.items()) {
+            if (s.enabled) ids.append(s.id);
+        }
+    }
+    for (const QString &id : std::as_const(ids)) {
+        if (const privacy::Subscription *s = subscriptions_.find(id)) listUpdater_->fetch(id, s->url);
+    }
+    if (!ids.isEmpty()) statusBar()->showMessage(QStringLiteral("Оновлюю списки фільтрів: %1").arg(ids.size()), StatusTimeoutMs);
+}
+
+// A downloaded list goes to the filters it belongs to; the outcome is remembered per list.
+void BrowserWindow::applySubscription(const QString &id, bool ok, const QByteArray &data, const QString &message)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const privacy::Subscription *s = subscriptions_.find(id);
+    if (!s) return;
+    if (!ok) {
+        subscriptions_.markResult(id, now, false, message);
+        saveSubscriptions();
+        return;
+    }
+    const QString text = QString::fromUtf8(data);
+    QString status;
+    bool applied = false;
+    if (s->kind == privacy::Subscription::Kind::Malicious) {
+        const int added = safety_.addHostList(text);
+        safety_.saveToFile(dataRoot_ + QStringLiteral("/filters/malicious.txt"));
+        status = QStringLiteral("ok: нових шкідливих хостів %1 (усього %2)").arg(added).arg(safety_.hostCount());
+        applied = true;
+    } else {
+        QTemporaryFile temp;
+        QString error;
+        bool hostsOk = false;
+        if (temp.open()) {
+            temp.write(data);
+            temp.flush();
+            hostsOk = filter_->importList(temp.fileName(), FilterInterceptor::ImportMode::Merge, &error);
+        }
+        const int added = cosmetic_.addList(text);
+        if (added > 0) cosmetic_.saveToFile(dataRoot_ + QStringLiteral("/filters/cosmetic.txt"));
+        applied = hostsOk || added > 0;
+        status = applied ? QStringLiteral("ok: доменів %1, правил приховування +%2").arg(filter_->blockedHostCount()).arg(added)
+                         : (error.isEmpty() ? QStringLiteral("у списку немає придатних правил") : error);
+    }
+    subscriptions_.markResult(id, now, applied, status);
+    saveSubscriptions();
+    statusBar()->showMessage(QStringLiteral("%1: %2").arg(s->name, status), StatusTimeoutMs);
+}
+
 void BrowserWindow::importMaliciousList()
 {
     const QString path = QFileDialog::getOpenFileName(
@@ -1567,6 +1761,7 @@ void BrowserWindow::refreshTabLabel(BrowserTab *tab)
     const QString label = tab->isPinned() ? QStringLiteral("📌 ") + tabLabel(tab->title()).left(10)
                                           : tabLabel(tab->title());
     tabs_->setTabText(index, (asleep ? QStringLiteral("💤 ") : QString()) + label);
+    applyGroupStyle(tab);  // colour and tool tip: group and container
 }
 
 void BrowserWindow::activateCurrentTab()
@@ -1746,8 +1941,10 @@ void BrowserWindow::openAppearance()
 
 void BrowserWindow::clearBrowsingData()
 {
-    profile_->clearHttpCache();
-    profile_->cookieStore()->deleteAllCookies();
+    for (QWebEngineProfile *p : allProfiles()) {  // every container as well
+        p->clearHttpCache();
+        p->cookieStore()->deleteAllCookies();
+    }
     history_->clear();
     if (syncService_) syncService_->markHistoryCleared(QDateTime::currentMSecsSinceEpoch());
     statusBar()->showMessage(QStringLiteral("Дані перегляду очищено."), StatusTimeoutMs);
@@ -1911,6 +2108,8 @@ void BrowserWindow::saveSession()
     if (options_.isEphemeral() || !policy_.allowHistory) return;
     QJsonArray urls;
     QJsonArray pinned;
+    QJsonObject activity;  // address -> time of the last use, for the archiving of old tabs
+    QJsonObject containerOfUrl;  // address -> container id
     for (int i = 0; i < tabs_->count(); ++i) {
         const BrowserTab *tab = tabAt(i);
         if (!tab) continue;
@@ -1919,10 +2118,12 @@ void BrowserWindow::saveSession()
         if ((tab->isReader() || !tab->isInternal()) && url.isValid()) {
             urls.append(url.toString(QUrl::FullyEncoded));
             if (tab->isPinned()) pinned.append(url.toString(QUrl::FullyEncoded));
+            activity.insert(url.toString(QUrl::FullyEncoded), double(tab->lastActiveMs()));
+            if (!containerOf(tab).isEmpty()) containerOfUrl.insert(url.toString(QUrl::FullyEncoded), containerOf(tab));
         }
     }
     writeJsonAtomic(sessionPath(), QJsonDocument(QJsonObject{
-        {"tabs", urls}, {"pinned", pinned}, {"current", tabs_->currentIndex()}}));
+        {"tabs", urls}, {"pinned", pinned}, {"active", activity}, {"containers", containerOfUrl}, {"current", tabs_->currentIndex()}}));
     saveGroups();
 }
 
@@ -1953,12 +2154,15 @@ void BrowserWindow::closeEvent(QCloseEvent *event)
         saveSession();
         closing_ = true;
         sessionTimer_.stop();
+        saveVideoLibrary();
         if (!options_.isEphemeral()) {  // sites marked as forgotten lose their cookies when the browser is closed
             for (const QString &site : forgetSites_.sites()) cookies_->removeSite(site);
         }
         if (settings_.clearDataOnExit && !options_.isEphemeral()) {
-            profile_->clearHttpCache();
-            profile_->cookieStore()->deleteAllCookies();
+            for (QWebEngineProfile *p : allProfiles()) {
+                p->clearHttpCache();
+                p->cookieStore()->deleteAllCookies();
+            }
             history_->clear();
         }
         syncTimer_.stop();

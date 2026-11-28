@@ -4,8 +4,10 @@
 
 #include <QIcon>
 #include <QUrl>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QUrl>
+#include <QWebEnginePage>
 #include <QWidget>
 #include <functional>
 
@@ -33,6 +35,7 @@ struct TabServices {
     const privacy::CosmeticFilters *cosmetic{};
     const privacy::SafeBrowsing *safety{};
     QUrl appUrl;  // application mode
+    std::function<bool(const QUrl &, QWebEnginePage::NavigationType)> navigationHook;  // e.g. site -> container rules
     BrowserPage::WindowFactory windowFactory;
     bool devToolsAllowed{true};
 };
@@ -84,7 +87,9 @@ public:
     bool canSleep() const;  // not loading, not playing audio, no DevTools / split pane
     void sleep(bool discard);
     void wake();
-    void markActive() { idle_.restart(); }
+    void markActive() { idle_.restart(); lastActiveMs_ = QDateTime::currentMSecsSinceEpoch(); }
+    qint64 lastActiveMs() const { return lastActiveMs_; }
+    void setLastActiveMs(qint64 ms) { lastActiveMs_ = ms; }  // restored from the previous session
     qint64 idleMilliseconds() const { return idle_.elapsed(); }
 
     // Pinned tabs stay at the left, show a short label and are not closed by the "x" button.
@@ -152,6 +157,7 @@ private:
     QUrl readerOrigin_;
     bool pinned_{false};
     QElapsedTimer idle_;
+    qint64 lastActiveMs_{QDateTime::currentMSecsSinceEpoch()};
     TabServices services_;
     std::function<QUrl(const QString &)> resolver_;
     QProgressBar *progress_{};

@@ -291,6 +291,132 @@ private slots:
         QVERIFY(call.contains(", 300,"));
     }
 
+    // Real media: the player script reports the playback state and continues from a saved position, but never
+    // jumps when the viewer already moved on.
+    void videoSnapshotAndSmartResume()
+    {
+        QByteArray wav;  // 70 s of silence, 8 kHz 8-bit mono: a valid media file for a <video> element
+        {
+            const quint32 samples = 8000 * 70;
+            QDataStream out(&wav, QIODevice::WriteOnly);
+            out.setByteOrder(QDataStream::LittleEndian);
+            out.writeRawData("RIFF", 4); out << quint32(36 + samples); out.writeRawData("WAVEfmt ", 8);
+            out << quint32(16) << quint16(1) << quint16(1) << quint32(8000) << quint32(8000) << quint16(1) << quint16(8);
+            out.writeRawData("data", 4); out << samples;
+            wav.append(QByteArray(samples, char(128)));
+        }
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server, &wav] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket, &wav] {
+                    const QByteArray request = socket->readAll();
+                    const bool media = request.startsWith("GET /a.wav");
+                    if (!media) {
+                        const QByteArray page = "<html><body><video id='v' src='/a.wav' preload='auto'></video></body></html>";
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: "
+                                      + QByteArray::number(page.size()) + "\r\n\r\n" + page);
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    // media needs byte ranges to be seekable
+                    qint64 from = 0, to = wav.size() - 1;
+                    bool partial = false;
+                    const int at = request.toLower().indexOf("range: bytes=");
+                    if (at >= 0) {
+                        const QByteArray spec = request.mid(at + 13, request.indexOf("\r\n", at) - at - 13);
+                        from = spec.split('-').value(0).toLongLong();
+                        if (!spec.split('-').value(1).isEmpty()) to = qMin<qint64>(to, spec.split('-').value(1).toLongLong());
+                        partial = true;
+                    }
+                    const QByteArray body = wav.mid(from, to - from + 1);
+                    QByteArray head = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n";
+                    head += "Content-Type: audio/wav\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n";
+                    if (partial) head += "Content-Range: bytes " + QByteArray::number(from) + "-" + QByteArray::number(to) + "/" + QByteArray::number(wav.size()) + "\r\n";
+                    socket->write(head + "\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        QFile file(QFINDTESTDATA("../../resources/js/video_player.js"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QString source = video::buildScript(QString::fromUtf8(file.readAll()), 100, false, true);
+
+        QWebEngineProfile profile;
+        const auto session = [&](const std::function<void(const std::function<QVariant(const QString &)> &)> &body) {
+            QWebEnginePage page(&profile);
+            QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+            page.load(QUrl(QString("http://127.0.0.1:%1/").arg(server.serverPort())));
+            loaded.wait(10000);
+            const auto evaluate = [&page](const QString &script) {
+                QVariant result;
+                QEventLoop loop;
+                page.runJavaScript(script, QWebEngineScript::MainWorld, [&](const QVariant &value) { result = value; loop.quit(); });
+                QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+                loop.exec();
+                return result;
+            };
+            evaluate(source);
+            for (int i = 0; i < 100 && evaluate("document.getElementById('v').readyState").toInt() < 1; ++i) QTest::qWait(100);
+            body(evaluate);
+        };
+        session([](const auto &evaluate) {
+            QVERIFY(evaluate("document.getElementById('v').readyState").toInt() >= 1);
+            const QJsonObject snapshot = QJsonDocument::fromJson(evaluate("window.__dmuVideo.snapshot()").toString().toUtf8()).object();
+            QVERIFY2(!snapshot.isEmpty(), "snapshot of a loaded video");
+            QVERIFY(qAbs(snapshot.value("d").toDouble() - 70.0) < 1.0);
+            QVERIFY(snapshot.value("t").toDouble() < 1.0);
+            QCOMPARE(evaluate("window.__dmuVideo.resume(30)").toString(), QString("ok"));
+            QTest::qWait(500);
+            QVERIFY(qAbs(evaluate("document.getElementById('v').currentTime").toDouble() - 30.0) < 1.0);
+            QCOMPARE(evaluate("window.__dmuVideo.resume(50)").toString(), QString("none"));  // only once per page
+            QCOMPARE(evaluate("window.__dmuVideo.resume(-5)").toString(), QString("none"));
+        });
+        session([](const auto &evaluate) {  // the viewer already moved on: no jump
+            evaluate("document.getElementById('v').currentTime = 12");
+            QTest::qWait(300);
+            QCOMPARE(evaluate("window.__dmuVideo.resume(40)").toString(), QString("ok"));
+            QTest::qWait(500);
+            QVERIFY(qAbs(evaluate("document.getElementById('v').currentTime").toDouble() - 12.0) < 1.5);
+        });
+    }
+
+    // Containers rely on separate profiles. The server shows which Cookie header each request carried: a profile that
+    // already visited gets its cookie back, another profile visiting for the first time sends none.
+    void separateProfilesDoNotShareCookies()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    const QByteArray request = socket->readAll();
+                    const int at = request.toLower().indexOf("\r\ncookie: ");
+                    const QByteArray sent = at < 0 ? QByteArray("none") : request.mid(at + 10, request.indexOf("\r\n", at + 2) - at - 10);
+                    const QByteArray body = "<html><head><title>sent:" + sent + "</title></head><body>x</body></html>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: session=secret; Max-Age=3600; Path=/\r\n"
+                                  "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        const QUrl url(QString("http://127.0.0.1:%1/").arg(server.serverPort()));
+        const auto visit = [&](QWebEngineProfile &profile) {
+            QWebEnginePage page(&profile);
+            QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+            page.load(url);
+            loaded.wait(10000);
+            return page.title();
+        };
+        QWebEngineProfile work, personal;  // two off-the-record profiles = two containers
+        QCOMPARE(visit(work), QString("sent:none"));              // first visit: nothing to send yet
+        QCOMPARE(visit(work), QString("sent:session=secret"));    // the same container remembers
+        QCOMPARE(visit(personal), QString("sent:none"));          // another container never saw the cookie
+        QCOMPARE(visit(personal), QString("sent:session=secret"));  // and keeps its own jar from now on
+    }
+
     // The "open over HTTP" offer relies on telling connection failures from HTTP errors.
     void loadFailureDomains()
     {

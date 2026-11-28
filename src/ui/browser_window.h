@@ -1,8 +1,13 @@
 #pragma once
 
+#include "core/containers.h"
 #include "core/video.h"
+#include "core/video_library.h"
 #include "privacy/cosmetic_filters.h"
+#include "net/list_updater.h"
+#include "tabs/tab_archive.h"
 #include "privacy/forget_sites.h"
+#include "privacy/list_subscriptions.h"
 #include "privacy/safe_browsing.h"
 #include "core/launch_options.h"
 #include "core/policy.h"
@@ -90,7 +95,7 @@ private:
 
     // tabs
     BrowserTab *openTab(const QUrl &url, bool background = false,
-                        bool showStartPage = true);
+                        bool showStartPage = true, const QString &container = QString());
     void closeTab(int index);
     void reopenClosedTab();
     void showTabMenu(int index, const QPoint &globalPos);
@@ -191,6 +196,26 @@ private:
     void toggleForgetCurrentSite();
     void toggleReadingCenter();
     void loadSubtitleFile();
+    void sampleVideo();
+    void resumeVideo(BrowserTab *tab);
+    void saveVideoLibrary();
+    void showSubscriptions();
+    void updateSubscriptions(bool all);
+    void applySubscription(const QString &id, bool ok, const QByteArray &data, const QString &message);
+    void saveSubscriptions();
+    // containers: isolated cookie/storage spaces opened in the same window
+    QWebEngineProfile *profileFor(const QString &containerId);
+    QList<QWebEngineProfile *> allProfiles() const;
+    void configureProfile(QWebEngineProfile *profile);
+    void saveContainers();
+    void buildContainersMenu(QMenu *menu);
+    void createContainer();
+    void deleteContainer(const QString &id);
+    QString containerOf(const BrowserTab *tab) const;
+    void archiveStaleTabs(bool manual);
+    void saveTabArchive();
+    void reopenClosedGroup(int index);
+    void setArchiveDays(int days);
     video::SubtitleStyle subtitleStyle() const;
     void refreshReadingCenter();
     void forgetClosedSite(const QString &site);
@@ -221,6 +246,17 @@ private:
     privacy::ForgetSites forgetSites_;   // sites whose data is erased when their last tab is closed
     QAction *forgetAction_{};
     ReadingCenter *readingCenter_{};
+    video::VideoLibrary videoLibrary_;  // history, favourites and resume positions of videos
+    QTimer *videoTimer_{};
+    privacy::SubscriptionStore subscriptions_;  // filter lists that update themselves
+    ListUpdater *listUpdater_{};
+    QTimer *subscriptionTimer_{};
+    containers::ContainerStore containerStore_;
+    QHash<QString, QWebEngineProfile *> containerProfiles_;
+    tabs::TabArchive tabArchive_;         // tabs closed after a long time of inactivity
+    tabs::ClosedGroups closedGroups_;     // recently closed groups, to bring them back whole
+    QTimer *archiveTimer_{};
+    bool videoDirty_{false};
     QHash<QString, int> articleCharacters_;  // url -> characters of the article (-1: not an article)
     privacy::SafeBrowsing safety_;       // known malicious hosts + phishing heuristics
     privacy::CosmeticFilters cosmetic_;  // element-hiding rules imported with the filter lists

@@ -8,9 +8,11 @@
 #include "extensions/extension.h"
 #include "extensions/extension_store.h"
 #include "core/launch_options.h"
+#include "core/containers.h"
 #include "core/reading_stats.h"
 #include "core/subtitles.h"
 #include "core/video.h"
+#include "core/video_library.h"
 #include <QStringConverter>
 #include "core/webapp.h"
 #include "core/policy.h"
@@ -1216,6 +1218,200 @@ private slots:
         QVERIFY(video::isValidSubtitleLang("pt-br"));
         QVERIFY(!video::isValidSubtitleLang("english"));
         QVERIFY(!video::isValidSubtitleLang(""));
+    }
+
+    void videoLibraryHistoryResumeAndFavorites()
+    {
+        using namespace video;
+        const QUrl page("https://video.example/watch?v=abc&utm_source=x&b=2#t=5");
+        QCOMPARE(VideoLibrary::normalizeUrl(page), VideoLibrary::normalizeUrl(QUrl("https://video.example/watch?b=2&v=abc&fbclid=1")));
+        QVERIFY(VideoLibrary::normalizeUrl(QUrl("file:///c:/v.mp4")).isEmpty());
+        QVERIFY(VideoLibrary::normalizeUrl(QUrl("javascript:1")).isEmpty());
+        QVERIFY(!VideoLibrary::normalizeUrl(QUrl("https://u:p@video.example/x")).contains("u:p"));
+
+        VideoLibrary lib;
+        QVERIFY(!lib.record(page, "short", 5, 20, 1));                     // clips under a minute are not tracked
+        QVERIFY(!lib.record(QUrl("about:blank"), "x", 100, 600, 1));
+        QVERIFY(!lib.record(page, "bad", 100, std::numeric_limits<double>::infinity(), 1));
+        QVERIFY(!lib.resumePosition(page));
+        QVERIFY(lib.record(page, "  My   film ", 8, 3600, 1000));
+        QVERIFY(!lib.resumePosition(page));                                  // watched under 15 s: start over
+        QVERIFY(lib.record(page, {}, 612, 3600, 2000));
+        QCOMPARE(*lib.resumePosition(page), 609.0);                          // a little earlier for context
+        QCOMPARE(lib.recent(10).first().title, QString("My film"));          // title kept when a sample has none
+        QVERIFY(lib.record(page, {}, 3590, 3600, 3000));                     // last 30 s: finished
+        QVERIFY(!lib.resumePosition(page));
+        QVERIFY(lib.recent(10).first().finished);
+        QVERIFY(lib.record(page, {}, 100, 3600, 4000));                      // watched again: resumes again
+        QVERIFY(lib.resumePosition(page));
+        const QUrl plain("https://video.example/watch?v=abc");              // another page: other query parameters
+        QVERIFY(lib.record(plain, {}, 3400, 3600, 5000));                    // 94 %: not finished
+        QVERIFY(lib.resumePosition(plain));
+        QVERIFY(lib.record(plain, {}, 3420, 3600, 6000));                    // 95 %: finished
+        QVERIFY(!lib.resumePosition(plain));
+        QVERIFY(lib.resumePosition(page));                                   // the first page is a separate entry
+
+        // favourites
+        QVERIFY(!lib.isFavorite(page));
+        QVERIFY(lib.toggleFavorite(page, "My film", 7000));
+        QVERIFY(lib.isFavorite(page));
+        QCOMPARE(lib.favorites().size(), 1);
+        QVERIFY(lib.toggleFavorite(QUrl("https://other.example/v"), "Other", 8000));
+        QCOMPARE(lib.favorites().first().title, QString("Other"));          // newest first
+        QVERIFY(!lib.toggleFavorite(QUrl("https://other.example/v"), "Other", 9000));
+        QCOMPARE(lib.count(), 2);                                            // an unwatched, unfavoured entry disappears (page + plain remain)
+        QVERIFY(!lib.toggleFavorite(QUrl("about:blank"), "x", 1));
+
+        // clearing the history keeps favourites but forgets progress
+        lib.record(QUrl("https://a.example/1"), "A", 500, 3600, 10000);
+        lib.clearHistory();
+        QCOMPARE(lib.count(), 1);                                            // only the favourite stays
+        QVERIFY(lib.recent(10).isEmpty());
+        QVERIFY(lib.isFavorite(page));
+
+        // persistence ignores junk
+        VideoLibrary a;
+        a.record(page, "T", 200, 3600, 11000);
+        a.toggleFavorite(page, "T", 11000);
+        VideoLibrary b;
+        QVERIFY(b.loadJson(a.toJson()));
+        QCOMPARE(b.count(), 1);
+        QVERIFY(b.isFavorite(page));
+        QCOMPARE(*b.resumePosition(page), 197.0);
+        QVERIFY(!b.loadJson("not json"));
+        QVERIFY(!b.loadJson("{\"v\":2,\"entries\":[]}"));
+        VideoLibrary c;
+        QVERIFY(c.loadJson("{\"v\":1,\"entries\":[{\"url\":\"javascript:alert(1)\"},{\"url\":\"https://x.example/#frag\"},"
+                           "{\"url\":\"https://ok.example/a\",\"pos\":99999,\"dur\":100,\"title\":\"ok\"},5]}"));
+        QCOMPARE(c.count(), 1);                                              // only normalized web addresses survive
+        QCOMPARE(c.recent(5).first().position, 100.0);                       // position clamped to the duration
+
+        QCOMPARE(formatPosition(307), QString("5:07"));
+        QCOMPARE(formatPosition(3723), QString("1:02:03"));
+        QCOMPARE(formatPosition(-4), QString("0:00"));
+    }
+
+    void videoLibraryLimitsKeepFavorites()
+    {
+        using namespace video;
+        VideoLibrary lib;
+        const QUrl keep("https://keep.example/fav");
+        lib.record(keep, "keep", 100, 3600, 1);
+        lib.toggleFavorite(keep, "keep", 1);
+        for (int i = 0; i < VideoLibrary::MaxEntries + 50; ++i)
+            lib.record(QUrl(QString("https://v.example/%1").arg(i)), "v", 100, 3600, 100 + i);
+        QCOMPARE(lib.count(), VideoLibrary::MaxEntries);
+        QVERIFY(lib.isFavorite(keep));                                       // the oldest entry survives: it is a favourite
+        QVERIFY(!lib.resumePosition(QUrl("https://v.example/0")));           // the oldest unfavoured entries were dropped
+        QVERIFY(lib.resumePosition(QUrl(QString("https://v.example/%1").arg(VideoLibrary::MaxEntries + 49))));
+    }
+
+    void tabArchiveSettingClamps()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        QCOMPARE(Settings().tabArchiveDays, 0);                    // off by default: nothing is closed unasked
+        Settings s;
+        s.tabArchiveDays = 14;
+        QVERIFY(saveSettings(path, s));
+        QCOMPARE(loadSettings(path).tabArchiveDays, 14);
+        QSettings raw(path, QSettings::IniFormat);
+        raw.setValue("tabArchiveDays", 99999);
+        raw.sync();
+        QCOMPARE(loadSettings(path).tabArchiveDays, 365);
+        raw.setValue("tabArchiveDays", -3);
+        raw.sync();
+        QCOMPARE(loadSettings(path).tabArchiveDays, 0);
+    }
+
+    void containerStoreValidatesAndPersists()
+    {
+        using namespace containers;
+        QVERIFY(ContainerStore::isValidId("c0123abcd"));
+        for (const char *bad : {"", "c1", "c0123abcg", "../c0123abcd", "c0123abcd/", "C0123ABCD", "c0123abcd0", "x0123abcd", "c0123 abc"}) {
+            QVERIFY2(!ContainerStore::isValidId(QString::fromLatin1(bad)), bad);
+        }
+        ContainerStore store;
+        QVERIFY(store.add("   ", 0).isEmpty());
+        const QString work = store.add("  Робота  ", 3);
+        QVERIFY(ContainerStore::isValidId(work));
+        QVERIFY(store.add("робота", 1).isEmpty());                         // names are unique, any case
+        const QString shop = store.add("Покупки", -3);
+        QCOMPARE(store.find(shop)->color, 5);                              // colour wraps into the palette
+        QCOMPARE(store.find(work)->name, QString("Робота"));
+        QCOMPARE(store.add(QString(100, 'x'), 0).isEmpty(), false);
+        QCOMPARE(store.find(store.items().last().id)->name.size(), ContainerStore::MaxNameLength);
+        for (int i = store.count(); i < ContainerStore::MaxContainers; ++i) QVERIFY(!store.add(QString("n%1").arg(i), 0).isEmpty());
+        QCOMPARE(store.count(), ContainerStore::MaxContainers);
+        QVERIFY(store.add("one more", 0).isEmpty());                       // limit
+        QVERIFY(store.rename(work, "Офіс"));
+        QVERIFY(!store.rename(work, "покупки"));                           // would duplicate another name
+        QVERIFY(!store.rename("cdeadbeef", "x"));
+
+        ContainerStore loaded;
+        QVERIFY(loaded.loadJson(store.toJson()));
+        QCOMPARE(loaded.count(), store.count());
+        QCOMPARE(loaded.find(work)->name, QString("Офіс"));
+        // removal: gone from the list, its folder is queued for deletion exactly once
+        QVERIFY(loaded.remove(work));
+        QVERIFY(!loaded.remove(work));
+        ContainerStore again;
+        QVERIFY(again.loadJson(loaded.toJson()));                          // survives a restart before the folder is deleted
+        QCOMPARE(again.takePendingDeletes(), QStringList{work});
+        QVERIFY(again.takePendingDeletes().isEmpty());
+        // tampered file: ids are used as folder names, so junk is dropped
+        ContainerStore evil;
+        QVERIFY(evil.loadJson("{\"v\":1,\"items\":[{\"id\":\"../../etc\",\"name\":\"x\"},{\"id\":\"c0123abcd\",\"name\":\"ok\",\"color\":99},"
+                              "{\"id\":\"c0123abcd\",\"name\":\"dup\"},{\"id\":\"c1111aaaa\",\"name\":\"\"},5],"
+                              "\"pending\":[\"../x\",\"c2222bbbb\"]}"));
+        QCOMPARE(evil.count(), 1);
+        QCOMPARE(evil.items().first().color, 3);                           // 99 mod 8
+        QCOMPARE(evil.takePendingDeletes(), QStringList{"c2222bbbb"});
+        QVERIFY(!evil.loadJson("nonsense"));
+        QVERIFY(!evil.loadJson("{\"v\":2}"));
+    }
+
+    void containerRulesRedirectOnlyWhenSafe()
+    {
+        using namespace containers;
+        using Nav = ContainerStore::Navigation;
+        ContainerStore store;
+        const QString bank = store.add("Банк", 1), work = store.add("Робота", 2);
+        QCOMPARE(ContainerStore::siteForHost("Mail.Bank.UA"), QString("bank.ua"));
+        QVERIFY(ContainerStore::siteForHost("192.168.0.1").isEmpty());
+        QVERIFY(ContainerStore::siteForHost("localhost").isEmpty());
+        QVERIFY(!store.setRule("192.168.0.1", bank));                       // no site, no rule
+        QVERIFY(!store.setRule("bank.ua", "cdeadbeef"));                    // unknown container
+        QVERIFY(store.setRule("www.bank.ua", bank));                        // stored for the whole site
+        QCOMPARE(store.ruleFor("api.bank.ua"), bank);
+        QVERIFY(store.ruleFor("example.com").isEmpty());
+        // only a typed address or a clicked link moves to the container, and only from another one
+        QCOMPARE(store.redirectTarget("bank.ua", QString(), false, Nav::Typed), bank);
+        QCOMPARE(store.redirectTarget("bank.ua", work, false, Nav::LinkClicked), bank);
+        QVERIFY(store.redirectTarget("bank.ua", bank, false, Nav::Typed).isEmpty());        // already there: no loop
+        QVERIFY(store.redirectTarget("bank.ua", QString(), true, Nav::LinkClicked).isEmpty());  // pop-ups keep their opener
+        QVERIFY(store.redirectTarget("bank.ua", QString(), false, Nav::Other).isEmpty());   // reload, back, forward
+        QVERIFY(store.redirectTarget("example.com", QString(), false, Nav::Typed).isEmpty());
+        // a rule may be changed or removed; removing a container removes its rules
+        QVERIFY(store.setRule("bank.ua", work));
+        QCOMPARE(store.ruleFor("bank.ua"), work);
+        QVERIFY(store.setRule("shop.example.com", bank));
+        QVERIFY(store.removeRule("sub.shop.example.com"));
+        QVERIFY(!store.removeRule("shop.example.com"));
+        QVERIFY(store.remove(work));
+        QVERIFY(store.ruleFor("bank.ua").isEmpty());
+        QVERIFY(store.redirectTarget("bank.ua", QString(), false, Nav::Typed).isEmpty());
+        // persistence and a tampered file
+        QVERIFY(store.setRule("bank.ua", bank));
+        ContainerStore loaded;
+        QVERIFY(loaded.loadJson(store.toJson()));
+        QCOMPARE(loaded.ruleFor("bank.ua"), bank);
+        ContainerStore evil;
+        QVERIFY(evil.loadJson("{\"v\":1,\"items\":[{\"id\":\"c0123abcd\",\"name\":\"a\"}],\"rules\":{\"ok.example\":\"c0123abcd\","
+                              "\"www.sub.example\":\"c0123abcd\",\"x.example\":\"cffffffff\",\"1.2.3.4\":\"c0123abcd\",\"nodots\":\"c0123abcd\"}}"));
+        QCOMPARE(evil.ruleCount(), 1);                                      // only a real site of an existing container
+        for (int i = 0; i < ContainerStore::MaxRules + 20; ++i) store.setRule(QString("site%1.example").arg(i), bank);
+        QCOMPARE(store.ruleCount(), ContainerStore::MaxRules);
     }
 
     void downloadSettingsDefaultsRoundTripAndClamping()

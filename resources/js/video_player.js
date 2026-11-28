@@ -93,6 +93,29 @@
     } catch (_) { return 'error'; }
   }
 
+  // Стан головного відео для історії переглядів: '{"t":секунди,"d":тривалість}' або '' (немає відео / пряма трансляція).
+  function snapshot() {
+    var v = pick();
+    if (!v || !isFinite(v.duration) || v.duration <= 0) return '';
+    return JSON.stringify({t: v.currentTime, d: v.duration, p: v.paused});
+  }
+
+  // Продовжити з позиції t, якщо глядач ще не перемотував: чекає на метадані, не заважає, коли вже йде перегляд.
+  var resumed = false;
+  function resume(t) {
+    var v = pick();
+    t = +t;
+    if (!v || !isFinite(t) || t <= 0 || resumed) return 'none';
+    function go() {
+      if (resumed || v.currentTime > 2) return;       // глядач уже перемотав/дивиться далі
+      if (isFinite(v.duration) && t >= v.duration - 1) return;
+      resumed = true;
+      try { v.currentTime = t; } catch (_) {}
+    }
+    if (v.readyState >= 1) go(); else v.addEventListener('loadedmetadata', go, {once: true});
+    return 'ok';
+  }
+
   function configureSubs(auto, lang, size, color, bg) {
     st.subs = {auto: !!auto, lang: String(lang), size: +size, color: String(color), bg: +bg};
     applySubStyle();
@@ -114,7 +137,7 @@
   }
 
   Object.defineProperty(window, '__dmuVideo', {
-    value: {configure: configure, configureSubs: configureSubs, addSubtitles: addSubtitles, pip: pip, state: st},
+    value: {configure: configure, configureSubs: configureSubs, addSubtitles: addSubtitles, snapshot: snapshot, resume: resume, pip: pip, state: st},
     enumerable: false, configurable: false, writable: false
   });
 

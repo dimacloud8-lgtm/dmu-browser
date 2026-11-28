@@ -27,6 +27,7 @@ struct Settings {
     QString speechVoice;           // назва голосу; порожньо = за замовчуванням
     int videoRate{100};            // відео: запам'ятована швидкість 50..300 %
     bool videoAutoFullscreen{false}; // відео: повний екран при запуску користувачем
+    int tabArchiveDays{0};         // вкладки: автоархівація неактивних вкладок через N днів (0 — вимкнено)
     bool subtitleAuto{true};       // відео: сам вмикати доріжку субтитрів потрібної мови
     QString subtitleLang{QStringLiteral("uk")};
     int subtitleSize{100};         // 50..300 %

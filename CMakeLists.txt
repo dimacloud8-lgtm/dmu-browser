@@ -38,13 +38,17 @@ set(DMU_CORE_SOURCES
     src/net/cookie_header.cpp
     src/net/download_engine.cpp
     src/net/filter_interceptor.cpp
+    src/net/list_updater.cpp
     src/net/text_translator.cpp
     src/net/tor_manager.cpp
     src/privacy/site_utils.cpp
     src/core/webapp.cpp
+    src/core/containers.cpp
+    src/core/video_library.cpp
     src/core/subtitles.cpp
     src/core/reading_stats.cpp
     src/privacy/cosmetic_filters.cpp
+    src/privacy/list_subscriptions.cpp
     src/privacy/forget_sites.cpp
     src/privacy/safe_browsing.cpp
     src/privacy/privacy_stats.cpp
@@ -56,6 +60,7 @@ set(DMU_CORE_SOURCES
     src/privacy/stats_store.cpp
     src/tabs/tab_groups.cpp
     src/tabs/auto_group.cpp
+    src/tabs/tab_archive.cpp
     src/tabs/offline_catalog.cpp
     src/security/ai_key_store.cpp
     src/security/dpapi.cpp
@@ -104,6 +109,7 @@ qt_add_executable(DMU
     src/security/password_vault.cpp
     src/ui/browser_page.cpp
     src/ui/appearance_dialog.cpp
+    src/ui/subscriptions_dialog.cpp
     src/ui/reading_center.cpp
     src/ui/window_geometry.cpp
     src/ui/background_editor_dialog.cpp

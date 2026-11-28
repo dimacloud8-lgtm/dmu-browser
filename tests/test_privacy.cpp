@@ -1,6 +1,7 @@
 #include "data/permission_store.h"
 #include "privacy/cosmetic_filters.h"
 #include "privacy/forget_sites.h"
+#include "privacy/list_subscriptions.h"
 #include "privacy/password_audit.h"
 #include "privacy/permission_ledger.h"
 #include "privacy/privacy_score.h"
@@ -393,6 +394,77 @@ private slots:
         QVERIFY(!h.loadFromFile(dir.filePath("none.json")));
         QVERIFY(storageWipeScript().contains("localStorage.clear()"));
         QVERIFY(storageWipeScript().contains("indexedDB"));
+    }
+
+    void subscriptionUrlsAreRestrictedToPublicHttps()
+    {
+        const auto ok = [](const char *u) { return SubscriptionStore::isAllowedUrl(QUrl(QString::fromLatin1(u))); };
+        QVERIFY(ok("https://easylist.to/easylist/easylist.txt"));
+        QVERIFY(ok("https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0"));
+        QVERIFY(ok("https://example.org:443/list.txt"));
+        QVERIFY(ok("https://8.8.8.8/list.txt"));
+        for (const char *bad : {"http://example.org/list.txt", "ftp://example.org/l", "file:///etc/passwd", "https://localhost/l",
+                                "https://foo.localhost/l", "https://printer.local/l", "https://intranet/l", "https://10.0.0.5/l",
+                                "https://192.168.1.1/l", "https://172.20.0.1/l", "https://127.0.0.1/l", "https://169.254.169.254/latest/meta-data",
+                                "https://[::1]/l", "https://[fd00::1]/l", "https://user:pw@example.org/l", "https://example.org:8443/l",
+                                "https://example.org:22/l", "javascript:alert(1)", "https://"}) {
+            QVERIFY2(!ok(bad), bad);
+        }
+        QVERIFY(!SubscriptionStore::isAllowedUrl(QUrl("https://example.org/" + QString(600, 'a'))));
+        QVERIFY(!SubscriptionStore::isAllowedUrl(QUrl()));
+    }
+
+    void subscriptionScheduleAndPersistence()
+    {
+        using Kind = Subscription::Kind;
+        SubscriptionStore store;
+        QCOMPARE(store.items().size(), 3);                    // presets, all off
+        for (const Subscription &s : store.items()) QVERIFY(!s.enabled);
+        QVERIFY(store.dueIds(1000).isEmpty());                // nothing is downloaded until the user opts in
+        QVERIFY(store.setEnabled("urlhaus", true));
+        QVERIFY(!store.setEnabled("nope", true));
+        const qint64 hour = 3600 * 1000;
+        QCOMPARE(store.dueIds(hour), QStringList{"urlhaus"});  // enabled, never tried: due now
+        store.markResult("urlhaus", 10 * hour, true, "ok: 100");
+        QVERIFY(store.dueIds(10 * hour + 23 * hour).isEmpty());                // 24 h interval
+        QCOMPARE(store.dueIds(10 * hour + 24 * hour), QStringList{"urlhaus"});
+        store.markResult("urlhaus", 40 * hour, false, "timeout");              // failure: retry after an hour, not a day
+        QVERIFY(store.dueIds(40 * hour + 30 * 60 * 1000).isEmpty());
+        QCOMPARE(store.dueIds(41 * hour), QStringList{"urlhaus"});
+        QVERIFY(store.dueIds(39 * hour).contains("urlhaus"));                  // clock went back: do not wait for ever
+        store.setIntervalHours(168);
+        QCOMPARE(store.intervalHours(), 168);
+        store.setIntervalHours(7);
+        QCOMPARE(store.intervalHours(), 24);                                   // only the offered intervals
+
+        // custom lists
+        QVERIFY(store.addCustom("x", QUrl("http://example.org/l"), Kind::Ads).isEmpty());          // not https
+        QVERIFY(store.addCustom("x", QUrl("https://10.1.1.1/l"), Kind::Ads).isEmpty());            // private
+        const QString id = store.addCustom("  My   list ", QUrl("https://lists.example.org/a.txt"), Kind::Malicious);
+        QVERIFY(!id.isEmpty());
+        QVERIFY(store.addCustom("dup", QUrl("https://lists.example.org/a.txt"), Kind::Ads).isEmpty());  // duplicate address
+        QCOMPARE(store.find(id)->name, QString("My list"));
+        QVERIFY(store.find(id)->enabled && store.find(id)->custom);
+        QVERIFY(!store.remove("easylist"));                                    // presets stay
+        // persistence: presets keep their address from the program, saved state is laid over them
+        SubscriptionStore loaded;
+        QVERIFY(loaded.loadJson(store.toJson()));
+        QCOMPARE(loaded.items().size(), 4);
+        QVERIFY(loaded.find("urlhaus")->enabled);
+        QCOMPARE(loaded.find("urlhaus")->lastStatus, QString("timeout"));
+        QVERIFY(loaded.find(id)->kind == Kind::Malicious);
+        QVERIFY(loaded.remove(id));
+        QCOMPARE(loaded.items().size(), 3);
+        // a tampered file cannot redirect a preset or add an unsafe address
+        SubscriptionStore evil;
+        QVERIFY(evil.loadJson("{\"v\":1,\"interval\":6,\"items\":[{\"id\":\"easylist\",\"url\":\"https://evil.example/x\",\"on\":true},"
+                              "{\"id\":\"c1\",\"custom\":true,\"url\":\"https://127.0.0.1/x\",\"on\":true},"
+                              "{\"id\":\"c2\",\"custom\":true,\"url\":\"http://ok.example/x\",\"on\":true}, 5]}"));
+        QCOMPARE(evil.items().size(), 3);
+        QCOMPARE(evil.find("easylist")->url.host(), QString("easylist.to"));
+        QVERIFY(evil.find("easylist")->enabled);
+        QCOMPARE(evil.intervalHours(), 6);
+        QVERIFY(!evil.loadJson("garbage"));
     }
 
     void vaultImportsPythonVector()

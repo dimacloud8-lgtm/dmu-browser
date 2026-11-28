@@ -84,6 +84,7 @@ Settings loadSettings(const QString &path)
     s.videoRate = qBound(50, store.value("videoRate", defaults.videoRate).toInt(), 300);
     s.videoAutoFullscreen = store.value("videoAutoFullscreen", defaults.videoAutoFullscreen).toBool();
     s.videoGestures = store.value("videoGestures", defaults.videoGestures).toBool();
+    s.tabArchiveDays = store.value("tabArchiveDays", defaults.tabArchiveDays).toInt();
     s.subtitleAuto = store.value("subtitleAuto", defaults.subtitleAuto).toBool();
     s.subtitleLang = store.value("subtitleLang", defaults.subtitleLang).toString().toLower();
     s.subtitleSize = store.value("subtitleSize", defaults.subtitleSize).toInt();
@@ -135,6 +136,7 @@ Settings loadSettings(const QString &path)
     }
     s.backgroundDim = qBound(0, s.backgroundDim, 80);
     if (!backgroundFitModes().contains(s.backgroundFit)) s.backgroundFit = defaults.backgroundFit;
+    s.tabArchiveDays = qBound(0, s.tabArchiveDays, 365);
     s.subtitleSize = qBound(50, s.subtitleSize, 300);
     s.subtitleBackground = qBound(0, s.subtitleBackground, 100);
     if (!video::subtitleColorNames().contains(s.subtitleColor)) s.subtitleColor = defaults.subtitleColor;
@@ -177,6 +179,7 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("videoRate", qBound(50, s.videoRate, 300));
     store.setValue("videoAutoFullscreen", s.videoAutoFullscreen);
     store.setValue("videoGestures", s.videoGestures);
+    store.setValue("tabArchiveDays", s.tabArchiveDays);
     store.setValue("subtitleAuto", s.subtitleAuto);
     store.setValue("subtitleLang", s.subtitleLang);
     store.setValue("subtitleSize", s.subtitleSize);

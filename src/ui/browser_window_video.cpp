@@ -13,6 +13,11 @@
 #include <QFileInfo>
 #include <QFileDialog>
 #include <QFile>
+#include <QTimer>
+#include <QSaveFile>
+#include <QPointer>
+#include <QJsonObject>
+#include <QDateTime>
 #include <QMenu>
 #include <QStatusBar>
 #include <QWebEnginePage>
@@ -31,9 +36,11 @@ const QString VideoScriptName = QStringLiteral("dmu-video");
 // авто-повноекранний режим, жести колесом у повному екрані. Параметри підставляються з налаштувань.
 void BrowserWindow::applyVideoScript()
 {
-    QWebEngineScriptCollection *collection = profile_->scripts();
-    for (const QWebEngineScript &script : collection->toList()) {
-        if (script.name() == VideoScriptName) collection->remove(script);
+    for (QWebEngineProfile *profile : allProfiles()) {
+        QWebEngineScriptCollection *collection = profile->scripts();
+        for (const QWebEngineScript &script : collection->toList()) {
+            if (script.name() == VideoScriptName) collection->remove(script);
+        }
     }
     QFile file(QStringLiteral(":/js/video_player.js"));
     if (!file.open(QIODevice::ReadOnly)) return;
@@ -44,7 +51,7 @@ void BrowserWindow::applyVideoScript()
     script.setInjectionPoint(QWebEngineScript::DocumentReady);
     script.setWorldId(QWebEngineScript::MainWorld);
     script.setRunsOnSubFrames(true);
-    collection->insert(script);
+    for (QWebEngineProfile *profile : allProfiles()) profile->scripts()->insert(script);
 }
 
 // Нова конфігурація для вже відкритих сторінок (скрипт сам передає її вкладеним кадрам).
@@ -61,6 +68,53 @@ void BrowserWindow::pushVideoConfig()
         tab->page()->runJavaScript(call, QWebEngineScript::MainWorld);
         tab->page()->runJavaScript(subs, QWebEngineScript::MainWorld);
     }
+}
+
+// Remembers where the playing video of the current page stands (history and smart resuming).
+void BrowserWindow::sampleVideo()
+{
+    static int samples = 0;
+    if (++samples % 6 == 0) saveVideoLibrary();  // about every 30 s: a crash loses little
+    BrowserTab *tab = currentTab();
+    if (!tab || tab->isInternal() || options_.isEphemeral() || !isActiveWindow()) return;
+    const QUrl url = tab->url();
+    QPointer<BrowserTab> guard(tab);
+    tab->page()->runJavaScript(QStringLiteral("window.__dmuVideo ? window.__dmuVideo.snapshot() : ''"), QWebEngineScript::MainWorld,
+        [this, guard, url](const QVariant &value) {
+            if (!guard || guard != currentTab() || guard->url() != url) return;  // navigated away meanwhile
+            const QJsonObject o = QJsonDocument::fromJson(value.toString().toUtf8()).object();
+            if (o.isEmpty()) return;
+            if (videoLibrary_.record(url, guard->title(), o.value("t").toDouble(-1), o.value("d").toDouble(-1),
+                                     QDateTime::currentMSecsSinceEpoch())) {
+                videoDirty_ = true;
+            }
+        });
+}
+
+// After a page has loaded: continue the video where it was left (not the very start, not a finished one).
+void BrowserWindow::resumeVideo(BrowserTab *tab)
+{
+    if (!tab || tab->isInternal() || options_.isEphemeral()) return;
+    const auto position = videoLibrary_.resumePosition(tab->url());
+    if (!position) return;
+    QPointer<BrowserTab> guard(tab);
+    const double seconds = *position;
+    QTimer::singleShot(1500, this, [this, guard, seconds] {  // players create their <video> a little after load
+        if (!guard) return;
+        guard->page()->runJavaScript(QStringLiteral("window.__dmuVideo ? window.__dmuVideo.resume(%1) : 'none'").arg(seconds, 0, 'f', 1),
+            QWebEngineScript::MainWorld, [this, seconds](const QVariant &result) {
+                if (result.toString() == QLatin1String("ok")) {
+                    statusBar()->showMessage(QStringLiteral("Продовжуємо з %1").arg(video::formatPosition(seconds)), VideoStatusMs);
+                }
+            });
+    });
+}
+
+void BrowserWindow::saveVideoLibrary()
+{
+    if (!videoDirty_ || options_.isEphemeral()) return;
+    QSaveFile file(dataRoot_ + QStringLiteral("/video_library.json"));
+    if (file.open(QIODevice::WriteOnly) && file.write(videoLibrary_.toJson()) >= 0 && file.commit()) videoDirty_ = false;
 }
 
 video::SubtitleStyle BrowserWindow::subtitleStyle() const
@@ -166,6 +220,55 @@ void BrowserWindow::buildVideoMenu(QMenu *parent)
         pushVideoConfig();
     });
     menu->addSeparator();
+
+    // --- favourites and history of videos
+    const auto elided = [](const video::VideoEntry &e) {
+        const QString title = e.title.isEmpty() ? QUrl(e.url).host() : e.title;
+        return title.size() > 60 ? title.left(57) + QStringLiteral("…") : title;
+    };
+    QMenu *favorites = menu->addMenu(QStringLiteral("Улюблені відео"));
+    connect(favorites, &QMenu::aboutToShow, this, [this, favorites, elided] {
+        favorites->clear();
+        BrowserTab *tab = currentTab();
+        const bool usable = tab && !options_.isEphemeral() && !video::VideoLibrary::normalizeUrl(tab->url()).isEmpty();
+        QAction *toggle = favorites->addAction(usable && videoLibrary_.isFavorite(tab->url())
+            ? QStringLiteral("Прибрати поточне з улюблених") : QStringLiteral("Додати поточне до улюблених"));
+        toggle->setEnabled(usable);
+        connect(toggle, &QAction::triggered, this, [this] {
+            BrowserTab *t = currentTab();
+            if (!t) return;
+            const bool now = videoLibrary_.toggleFavorite(t->url(), t->title(), QDateTime::currentMSecsSinceEpoch());
+            videoDirty_ = true;
+            saveVideoLibrary();
+            statusBar()->showMessage(now ? QStringLiteral("Додано до улюблених відео") : QStringLiteral("Прибрано з улюблених"), VideoStatusMs);
+        });
+        favorites->addSeparator();
+        const auto list = videoLibrary_.favorites();
+        if (list.isEmpty()) favorites->addAction(QStringLiteral("Поки порожньо"))->setEnabled(false);
+        for (const video::VideoEntry &entry : list.mid(0, 30)) {
+            connect(favorites->addAction(elided(entry)), &QAction::triggered, this, [this, url = entry.url] { openTab(QUrl(url)); });
+        }
+    });
+    QMenu *historyMenu = menu->addMenu(QStringLiteral("Історія переглядів відео"));
+    connect(historyMenu, &QMenu::aboutToShow, this, [this, historyMenu, elided] {
+        historyMenu->clear();
+        const auto list = videoLibrary_.recent(20);
+        if (list.isEmpty()) historyMenu->addAction(QStringLiteral("Поки порожньо"))->setEnabled(false);
+        for (const video::VideoEntry &entry : list) {
+            const QString label = entry.finished ? QStringLiteral("%1 — переглянуто").arg(elided(entry))
+                : QStringLiteral("%1 — %2 з %3").arg(elided(entry), video::formatPosition(entry.position), video::formatPosition(entry.duration));
+            connect(historyMenu->addAction(label), &QAction::triggered, this, [this, url = entry.url] { openTab(QUrl(url)); });
+        }
+        historyMenu->addSeparator();
+        QAction *clear = historyMenu->addAction(QStringLiteral("Очистити історію відео"));
+        clear->setEnabled(!list.isEmpty());
+        connect(clear, &QAction::triggered, this, [this] {
+            videoLibrary_.clearHistory();
+            videoDirty_ = true;
+            saveVideoLibrary();
+            statusBar()->showMessage(QStringLiteral("Історію відео очищено (улюблені лишилися)"), VideoStatusMs);
+        });
+    });
 
     // --- subtitles: automatic track by language, look of the cues, own subtitle files
     QMenu *subs = menu->addMenu(QStringLiteral("Субтитри"));

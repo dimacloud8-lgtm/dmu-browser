@@ -5,6 +5,7 @@
 #include "ui/background_editor_dialog.h"
 #include "ui/background_preview.h"
 #include "ui/reading_center.h"
+#include "ui/subscriptions_dialog.h"
 #include "ui/window_geometry.h"
 #include "data/permission_store.h"
 #include "ui/permissions_dialog.h"
@@ -403,6 +404,31 @@ private slots:
         QCOMPARE(summary.count(), 1);
         center.setInfo("≈ 100 слів");
         QVERIFY(center.findChildren<QLabel *>().last()->text().contains("100"));
+    }
+
+    void subscriptionsDialogTogglesAndWorksOnACopy()
+    {
+        privacy::SubscriptionStore original;
+        SubscriptionsDialog dialog(original, nullptr);
+        auto *list = dialog.findChild<QListWidget *>();
+        QVERIFY(list);
+        QCOMPARE(list->count(), 3);
+        for (int i = 0; i < list->count(); ++i) QCOMPARE(list->item(i)->checkState(), Qt::Unchecked);  // nothing on by default
+        QListWidgetItem *urlhaus = nullptr;
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->data(Qt::UserRole).toString() == "urlhaus") urlhaus = list->item(i);
+        }
+        QVERIFY(urlhaus);
+        urlhaus->setCheckState(Qt::Checked);
+        QVERIFY(dialog.result().find("urlhaus")->enabled);
+        QVERIFY(!original.find("urlhaus")->enabled);            // the window's store changes only on OK
+        for (auto *combo : dialog.findChildren<QComboBox *>()) combo->setCurrentIndex(combo->findData(168));
+        QCOMPARE(dialog.result().intervalHours(), 168);
+        QVERIFY(!dialog.updateNowRequested());
+        for (auto *button : dialog.findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("Оновити зараз")) button->click();
+        }
+        QVERIFY(dialog.updateNowRequested());
     }
 
     void renderBackgroundFollowsCssRules()
