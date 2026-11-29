@@ -50,6 +50,7 @@ namespace dmu {
 class BrowserTab;
 class CloudSyncDialog;
 class ReadingCenter;
+class TabPreview;
 class SpeechPanel;
 class AssistantDialog;
 class DownloadManager;
@@ -203,6 +204,8 @@ private:
     void updateSubscriptions(bool all);
     void applySubscription(const QString &id, bool ok, const QByteArray &data, const QString &message);
     void saveSubscriptions();
+    void captureThumbnail(BrowserTab *tab);
+    void showTabPreview();
     // containers: isolated cookie/storage spaces opened in the same window
     QWebEngineProfile *profileFor(const QString &containerId);
     QList<QWebEngineProfile *> allProfiles() const;
@@ -218,7 +221,8 @@ private:
     void setArchiveDays(int days);
     video::SubtitleStyle subtitleStyle() const;
     void refreshReadingCenter();
-    void forgetClosedSite(const QString &site);
+    void forgetClosedSite(const QString &site, const QString &container);
+    CookieList *cookieListFor(const QString &container) const;  // main profile (empty id) or a container
     void toggleBookmark();
     void printCurrent();
     void launchSibling(const QStringList &arguments);
@@ -253,9 +257,14 @@ private:
     QTimer *subscriptionTimer_{};
     containers::ContainerStore containerStore_;
     QHash<QString, QWebEngineProfile *> containerProfiles_;
+    QHash<QString, CookieList *> containerCookies_;  // cookies of each container (for the dialog and for downloads)
     tabs::TabArchive tabArchive_;         // tabs closed after a long time of inactivity
     tabs::ClosedGroups closedGroups_;     // recently closed groups, to bring them back whole
     QTimer *archiveTimer_{};
+    TabPreview *tabPreview_{};  // card with a thumbnail of the tab under the mouse
+    QTimer *previewTimer_{};
+    QTimer *thumbnailTimer_{};
+    int previewIndex_{-1};
     bool videoDirty_{false};
     QHash<QString, int> articleCharacters_;  // url -> characters of the article (-1: not an article)
     privacy::SafeBrowsing safety_;       // known malicious hosts + phishing heuristics

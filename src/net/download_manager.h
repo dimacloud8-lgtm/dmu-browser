@@ -11,6 +11,7 @@
 #include <functional>
 
 class QWebEngineDownloadRequest;
+class QWebEngineProfile;
 class QWidget;
 
 namespace dmu {
@@ -48,9 +49,11 @@ public:
     void setInterceptor(std::function<bool(QWebEngineDownloadRequest *)> interceptor) { interceptor_ = std::move(interceptor); }
 
     // Вмикає власний рушій. statePath порожній — без збереження списку (приватні вікна).
-    // cookieProvider повертає заголовок Cookie для URL (завантаження з авторизацією).
+    // cookieProvider повертає заголовок Cookie для URL і профілю, з якого йде завантаження (контейнери мають
+    // власні cookie: чужі сеанси не можна передавати на сайт).
+
     void enableEngine(const QString &rootDir, const QString &statePath, bool persistTasks,
-                      std::function<QByteArray(const QUrl &)> cookieProvider);
+                      std::function<QByteArray(const QUrl &, QWebEngineProfile *)> cookieProvider);
     DownloadEngine *engine() const { return engine_; }
 
     const QList<DownloadRecord> &records() const { return records_; }
@@ -83,7 +86,7 @@ private:
     QList<DownloadRecord> records_;
     DownloadEngine *engine_{};
     bool persistTasks_{true};
-    std::function<QByteArray(const QUrl &)> cookieProvider_;
+    std::function<QByteArray(const QUrl &, QWebEngineProfile *)> cookieProvider_;
 };
 
 } // namespace dmu

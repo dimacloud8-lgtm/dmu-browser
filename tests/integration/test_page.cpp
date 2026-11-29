@@ -18,6 +18,8 @@
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QTcpServer>
+#include <QLabel>
+#include <QComboBox>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QEventLoop>
@@ -415,6 +417,112 @@ private slots:
         QCOMPARE(visit(work), QString("sent:session=secret"));    // the same container remembers
         QCOMPARE(visit(personal), QString("sent:none"));          // another container never saw the cookie
         QCOMPARE(visit(personal), QString("sent:session=secret"));  // and keeps its own jar from now on
+    }
+
+    // The cookie dialog lists each profile separately: main profile and containers never mix in the list.
+    void cookieDialogSwitchesBetweenProfiles()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    const QByteArray request = socket->readAll();
+                    const bool work = request.startsWith("GET /work");
+                    const QByteArray body = "<html><body>x</body></html>";
+                    QByteArray head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n";
+                    head += work ? QByteArray("Set-Cookie: w1=1; Path=/\r\n")
+                                 : QByteArray("Set-Cookie: m1=1; Path=/\r\nSet-Cookie: m2=2; Path=/\r\n");
+                    socket->write(head + "Content-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        QWebEngineProfile main, container;
+        CookieList mainList(main.cookieStore()), containerList(container.cookieStore());
+        const auto visit = [&](QWebEngineProfile &profile, const QString &path) {
+            QWebEnginePage page(&profile);
+            QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+            page.load(QUrl(QString("http://127.0.0.1:%1%2").arg(server.serverPort()).arg(path)));
+            loaded.wait(10000);
+        };
+        visit(main, "/main");
+        visit(container, "/work");
+        QTRY_COMPARE(mainList.cookies().size(), 2);
+        QTRY_COMPARE(containerList.cookies().size(), 1);
+        CookiesDialog dialog({{"Основний профіль", &mainList}, {"Контейнер: Робота", &containerList}});
+        const auto summary = [&] {
+            for (auto *label : dialog.findChildren<QLabel *>()) {
+                if (label->text().startsWith("Усього cookie")) return label->text();
+            }
+            return QString();
+        };
+        QVERIFY2(summary().contains("cookie: 2"), qPrintable(summary()));
+        auto *combo = dialog.findChild<QComboBox *>();
+        QVERIFY(combo);
+        QCOMPARE(combo->count(), 2);
+        combo->setCurrentIndex(1);
+        QVERIFY2(summary().contains("cookie: 1"), qPrintable(summary()));
+        combo->setCurrentIndex(0);
+        QVERIFY(summary().contains("cookie: 2"));
+        CookiesDialog single(&mainList);  // a single source needs no selector
+        QVERIFY(!single.findChild<QComboBox *>());
+    }
+
+    // "Forget this site" is applied per profile: erasing the cookies of a site in one container leaves the same
+    // site's cookies in the main profile (and in other containers) alone.
+    void forgetSiteTouchesOnlyItsOwnProfile()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                    socket->readAll();
+                    const QByteArray body = "<html><body>x</body></html>";
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nSet-Cookie: s=1; Path=/\r\n"
+                                  "Content-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+        QWebEngineProfile main, work;
+        CookieList mainList(main.cookieStore()), workList(work.cookieStore());
+        for (QWebEngineProfile *profile : {&main, &work}) {
+            QWebEnginePage page(profile);
+            QSignalSpy loaded(&page, &QWebEnginePage::loadFinished);
+            page.load(QUrl(QString("http://127.0.0.1:%1/").arg(server.serverPort())));
+            loaded.wait(10000);
+        }
+        QTRY_COMPARE(mainList.cookies().size(), 1);
+        QTRY_COMPARE(workList.cookies().size(), 1);
+        const QString site = workList.bySite().keys().first();
+        QCOMPARE(workList.removeSite(site), 1);
+        QTRY_COMPARE(workList.cookies().size(), 0);
+        QTest::qWait(300);
+        QCOMPARE(mainList.cookies().size(), 1);  // the main profile still has its own cookie for the same site
+    }
+
+    // Tab thumbnails are taken with QWidget::grab() of the web view: it must show the page, not an empty widget.
+    void webViewGrabShowsThePage()
+    {
+        QWebEngineProfile profile;
+        QWebEngineView view;
+        auto *page = new QWebEnginePage(&profile, &view);
+        view.setPage(page);
+        view.resize(400, 300);
+        view.show();
+        QSignalSpy loaded(page, &QWebEnginePage::loadFinished);
+        page->setHtml("<html><body style='margin:0;background:#cc0000'><h1 style='color:white'>Hello</h1></body></html>", QUrl("https://example.test/"));
+        QVERIFY(loaded.wait(10000));
+        QTest::qWait(1200);  // first paint
+        const QImage image = view.grab().toImage();
+        QVERIFY(!image.isNull());
+        QVERIFY(image.width() >= 300);
+        const QColor corner = image.pixelColor(image.width() - 20, image.height() - 20);
+        QVERIFY2(corner.red() > 150 && corner.green() < 80 && corner.blue() < 80, qPrintable(corner.name()));
     }
 
     // The "open over HTTP" offer relies on telling connection failures from HTTP errors.

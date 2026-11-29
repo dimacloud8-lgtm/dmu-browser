@@ -5,7 +5,10 @@
 #include <QMap>
 #include <QNetworkCookie>
 #include <QObject>
+#include <QPair>
 
+class QComboBox;
+class QLabel;
 class QLineEdit;
 class QTreeWidget;
 class QWebEngineCookieStore;
@@ -48,10 +51,17 @@ class CookiesDialog final : public QDialog
 
 public:
     CookiesDialog(CookieList *list, QWidget *parent = nullptr);
+    // Several profiles (main + containers): a selector switches between their cookies.
+    CookiesDialog(const QList<QPair<QString, CookieList *>> &sources, QWidget *parent = nullptr);
 
 private:
     void refresh();
+    void select(int index);
 
+    QList<QPair<QString, CookieList *>> sources_;
+    QComboBox *source_{};
+    QLabel *summary_{};
+    QMetaObject::Connection listConnection_;
     CookieList *list_;
     QLineEdit *search_{};
     QTreeWidget *tree_{};

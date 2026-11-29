@@ -5,6 +5,8 @@
 #include "ui/background_editor_dialog.h"
 #include "ui/background_preview.h"
 #include "ui/reading_center.h"
+#include "ui/tab_preview.h"
+#include "ui/tab_widget.h"
 #include "ui/subscriptions_dialog.h"
 #include "ui/window_geometry.h"
 #include "data/permission_store.h"
@@ -429,6 +431,78 @@ private slots:
             if (button->text() == QStringLiteral("Оновити зараз")) button->click();
         }
         QVERIFY(dialog.updateNowRequested());
+    }
+
+    void tabPreviewPositionStaysOnScreen()
+    {
+        const QRect screen(0, 0, 1920, 1080);
+        const QSize card(300, 240);
+        // under the middle of the tab
+        QCOMPARE(previewPosition(QRect(500, 10, 160, 30), card, screen), QPoint(429, 45));  // QRect::center() and bottom() are inclusive
+        // near the left and right edges: shifted inside
+        QCOMPARE(previewPosition(QRect(0, 10, 160, 30), card, screen).x(), 0);
+        QCOMPARE(previewPosition(QRect(1800, 10, 160, 30), card, screen).x(), 1920 - 300);
+        // a tab bar at the bottom of the screen: the card goes above the tab
+        const QPoint above = previewPosition(QRect(500, 1040, 160, 30), card, screen);
+        QVERIFY(above.y() + card.height() <= 1040);
+        QVERIFY(above.y() >= 0);
+        // a card larger than the screen cannot leave it on the top-left side
+        const QPoint huge = previewPosition(QRect(10, 10, 100, 30), QSize(3000, 2000), screen);
+        QVERIFY(huge.x() >= 0 && huge.y() >= 0);
+        // a second screen at an offset
+        const QRect second(1920, 0, 1366, 768);
+        const QPoint p = previewPosition(QRect(3200, 10, 160, 30), card, second);
+        QVERIFY(second.contains(p) && p.x() + card.width() <= second.right() + 1);
+    }
+
+    void tabPreviewShowsThumbnailAndText()
+    {
+        TabPreview preview;
+        QVERIFY(!preview.isVisible());
+        QPixmap thumb(560, 350);
+        thumb.fill(Qt::darkGreen);
+        preview.showFor(QRect(100, 20, 150, 28), thumb, "A page title", "https://example.com/path");
+        QVERIFY(preview.isVisible());
+        const auto labels = preview.findChildren<QLabel *>();
+        QStringList texts;
+        QSize imageSize;
+        for (auto *label : labels) {
+            if (!label->text().isEmpty()) texts << label->text();
+            if (!label->pixmap().isNull()) imageSize = label->pixmap().size();
+        }
+        QVERIFY(texts.contains("A page title"));
+        QVERIFY(texts.contains("https://example.com/path"));
+        QVERIFY(imageSize.width() <= TabPreview::ThumbnailWidth && imageSize.height() <= TabPreview::ThumbnailHeight);
+        QCOMPARE(imageSize.width() * 350, imageSize.height() * 560);  // aspect ratio kept (560:350)
+        // a tab that has not been seen yet: text only, and without a title the address stands in
+        preview.showFor(QRect(100, 20, 150, 28), QPixmap(), QString(), "https://example.org/");
+        for (auto *label : preview.findChildren<QLabel *>()) {
+            if (label->size() == QSize(TabPreview::ThumbnailWidth, TabPreview::ThumbnailHeight)) QVERIFY(!label->isVisible());
+        }
+        preview.dismiss();
+        QVERIFY(!preview.isVisible());
+    }
+
+    void tabBarReportsHoveredTab()
+    {
+        TabBar bar;
+        bar.addTab("one");
+        bar.addTab("two");
+        bar.resize(400, 30);
+        bar.show();
+        QSignalSpy hovered(&bar, &TabBar::hoverChanged);
+        const auto move = [&bar](const QPoint &p) {
+            QMouseEvent event(QEvent::MouseMove, QPointF(p), bar.mapToGlobal(QPointF(p)), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&bar, &event);
+        };
+        move(bar.tabRect(0).center());
+        move(bar.tabRect(0).center() + QPoint(2, 0));  // still the same tab: no new signal
+        move(bar.tabRect(1).center());
+        QCoreApplication::sendEvent(&bar, new QEvent(QEvent::Leave));
+        QCOMPARE(hovered.count(), 3);
+        QCOMPARE(hovered.at(0).at(0).toInt(), 0);
+        QCOMPARE(hovered.at(1).at(0).toInt(), 1);
+        QCOMPARE(hovered.at(2).at(0).toInt(), -1);
     }
 
     void renderBackgroundFollowsCssRules()

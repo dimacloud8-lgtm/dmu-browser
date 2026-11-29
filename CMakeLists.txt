@@ -109,6 +109,7 @@ qt_add_executable(DMU
     src/security/password_vault.cpp
     src/ui/browser_page.cpp
     src/ui/appearance_dialog.cpp
+    src/ui/tab_preview.cpp
     src/ui/subscriptions_dialog.cpp
     src/ui/reading_center.cpp
     src/ui/window_geometry.cpp

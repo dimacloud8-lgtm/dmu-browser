@@ -11,6 +11,8 @@
 #include <QNetworkAccessManager>
 #include <QStandardPaths>
 #include <QWebEngineDownloadRequest>
+#include <QWebEngineProfile>
+#include <QWebEnginePage>
 #include <algorithm>
 #include <functional>
 
@@ -27,7 +29,7 @@ void DownloadManager::setConfig(const Config &config)
 }
 
 void DownloadManager::enableEngine(const QString &rootDir, const QString &statePath, bool persistTasks,
-                                   std::function<QByteArray(const QUrl &)> cookieProvider)
+                                   std::function<QByteArray(const QUrl &, QWebEngineProfile *)> cookieProvider)
 {
     if (engine_)
         return;
@@ -71,7 +73,7 @@ bool DownloadManager::tryEngine(QWebEngineDownloadRequest *request)
 
     DownloadEngine::RequestExtras extras;
     if (cookieProvider_)
-        extras.cookie = cookieProvider_(url);
+        extras.cookie = cookieProvider_(url, request->page() ? request->page()->profile() : nullptr);
     request->cancel();  // WebEngine більше не бере участі: файл завантажує рушій
     if (engine_->add(url, name, persistTasks_, extras).isEmpty())
         return true;

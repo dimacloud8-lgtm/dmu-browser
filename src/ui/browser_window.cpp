@@ -41,6 +41,7 @@
 #include "start_page.h"
 #include "tab_widget.h"
 #include "reading_center.h"
+#include "tab_preview.h"
 #include "subscriptions_dialog.h"
 
 #include <QAbstractButton>
@@ -225,8 +226,14 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
             QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) + QStringLiteral("/DMU"),
             persistentRoot.isEmpty() ? QString() : persistentRoot + QStringLiteral("/downloads.json"),
             !persistentRoot.isEmpty(),
-            [this](const QUrl &url) {
-                return cookies_ ? cookieHeaderFor(url, cookies_->cookies(), QDateTime::currentMSecsSinceEpoch()) : QByteArray();
+            [this](const QUrl &url, QWebEngineProfile *profile) {
+                // only the cookies of the profile the download comes from: a container's session must never be
+                // sent on behalf of another container (or the main profile)
+                const CookieList *list = profile == profile_ ? cookies_ : nullptr;
+                for (auto it = containerProfiles_.cbegin(); !list && it != containerProfiles_.cend(); ++it) {
+                    if (it.value() == profile) list = containerCookies_.value(it.key());
+                }
+                return list ? cookieHeaderFor(url, list->cookies(), QDateTime::currentMSecsSinceEpoch()) : QByteArray();
             });
     }
     setupToolbar();
@@ -234,6 +241,23 @@ BrowserWindow::BrowserWindow(LaunchOptions options, Policy policy, QString dataR
         toolbar_->setVisible(false);
         tabs_->tabBar()->setVisible(false);
     }
+    // A preview of the tab under the mouse (thumbnail, title, address) after a short pause.
+    tabPreview_ = new TabPreview(this);
+    previewTimer_ = new QTimer(this);
+    previewTimer_->setSingleShot(true);
+    previewTimer_->setInterval(450);
+    connect(previewTimer_, &QTimer::timeout, this, &BrowserWindow::showTabPreview);
+    if (auto *bar = qobject_cast<TabBar *>(tabs_->tabBar())) {
+        connect(bar, &TabBar::hoverChanged, this, [this](int index) {
+            tabPreview_->dismiss();
+            previewIndex_ = index;
+            if (index >= 0 && index != tabs_->currentIndex()) previewTimer_->start(); else previewTimer_->stop();
+        });
+    }
+    connect(tabs_, &QTabWidget::currentChanged, this, [this] { tabPreview_->dismiss(); previewTimer_->stop(); });
+    thumbnailTimer_ = new QTimer(this);  // the visible page is photographed from time to time for the preview
+    connect(thumbnailTimer_, &QTimer::timeout, this, [this] { captureThumbnail(currentTab()); });
+    thumbnailTimer_->start(6000);
     setupActions();
     setupStatusBar();
 
@@ -879,6 +903,7 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         onTabLoadFinished(tab, ok);
         if (tab == currentTab()) refreshReadingCenter();
         if (ok) resumeVideo(tab);
+        if (ok && tab == currentTab()) QTimer::singleShot(1500, this, [this, tab] { if (tab == currentTab()) captureThumbnail(tab); });
     });
     connect(tab->view(), &QWebEngineView::loadStarted, this, [this, tab] {
         if (tab == currentTab()) { refreshTranslateBar(); updateReaderButton(); }
@@ -934,6 +959,7 @@ void BrowserWindow::closeTab(int index)
         while (closedTabs_.size() > MaximumClosedTabs) closedTabs_.removeLast();
     }
     const QString closedSite = forgetSites_.containsUrl(tab->url()) ? privacy::ForgetSites::siteOfUrl(tab->url()) : QString();
+    const QString closedContainer = containerOf(tab);
     tabs_->removeTab(index);
     if (closedSite.isEmpty()) {
         tab->deleteLater();  // destroys the page, stopping scripts and media
@@ -941,9 +967,30 @@ void BrowserWindow::closeTab(int index)
         // a forgotten site: the page erases its own storage first, then it is destroyed and the cookies are removed
         tab->page()->runJavaScript(privacy::storageWipeScript());
         QTimer::singleShot(400, tab, &QObject::deleteLater);
-        QTimer::singleShot(450, this, [this, closedSite] { forgetClosedSite(closedSite); });
+        QTimer::singleShot(450, this, [this, closedSite, closedContainer] { forgetClosedSite(closedSite, closedContainer); });
     }
     scheduleSessionSave();
+}
+
+// Small picture of the page the user is looking at (kept in memory only, with the tab).
+void BrowserWindow::captureThumbnail(BrowserTab *tab)
+{
+    if (!tab || tab->isInternal() || !isActiveWindow() || !tab->view()->isVisible() || tab->view()->width() < 64) return;
+    const QPixmap shot = tab->view()->grab();
+    if (shot.isNull()) return;
+    tab->setProperty("thumbnail", shot.scaled(TabPreview::ThumbnailWidth * 2, TabPreview::ThumbnailHeight * 2,
+                                              Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+void BrowserWindow::showTabPreview()
+{
+    BrowserTab *tab = previewIndex_ >= 0 && previewIndex_ < tabs_->count() ? tabAt(previewIndex_) : nullptr;
+    if (!tab || previewIndex_ == tabs_->currentIndex() || !tabs_->tabBar()->underMouse()) return;
+    const QRect local = tabs_->tabBar()->tabRect(previewIndex_);
+    const QRect global(tabs_->tabBar()->mapToGlobal(local.topLeft()), local.size());
+    const QUrl url = tab->isReader() ? tab->readerOrigin() : tab->url();
+    tabPreview_->showFor(global, tab->property("thumbnail").value<QPixmap>(),
+                         tab->title(), tab->isInternal() ? QString() : url.toString(QUrl::RemovePassword | QUrl::RemoveFragment));
 }
 
 void BrowserWindow::toggleReadingCenter()
@@ -1008,14 +1055,21 @@ void BrowserWindow::toggleForgetCurrentSite()
 }
 
 // Removes the cookies of a forgotten site, unless another tab of the same site is still open.
-void BrowserWindow::forgetClosedSite(const QString &site)
+CookieList *BrowserWindow::cookieListFor(const QString &container) const
 {
-    if (closing_ || !cookies_ || !forgetSites_.contains(site)) return;
+    return container.isEmpty() ? cookies_ : containerCookies_.value(container);
+}
+
+// The data of a forgotten site is erased per container: the main profile and every container keep their own cookies.
+void BrowserWindow::forgetClosedSite(const QString &site, const QString &container)
+{
+    CookieList *list = cookieListFor(container);
+    if (closing_ || !list || !forgetSites_.contains(site)) return;
     for (int i = 0; i < tabs_->count(); ++i) {
         BrowserTab *other = tabAt(i);
-        if (other && privacy::ForgetSites::siteOfUrl(other->url()) == site) return;
+        if (other && containerOf(other) == container && privacy::ForgetSites::siteOfUrl(other->url()) == site) return;
     }
-    const int removed = cookies_->removeSite(site);
+    const int removed = list->removeSite(site);
     statusBar()->showMessage(QStringLiteral("Дані сайту %1 видалено (cookie: %2)").arg(site).arg(removed), StatusTimeoutMs);
 }
 
@@ -1912,7 +1966,11 @@ void BrowserWindow::openPermissions()
 
 void BrowserWindow::openCookies()
 {
-    CookiesDialog dialog(cookies_, this);
+    QList<QPair<QString, CookieList *>> sources{{QStringLiteral("Основний профіль"), cookies_}};
+    for (const containers::Container &c : containerStore_.items()) {
+        if (CookieList *list = containerCookies_.value(c.id)) sources.append({QStringLiteral("Контейнер: ") + c.name, list});
+    }
+    CookiesDialog dialog(sources, this);
     dialog.exec();
 }
 
@@ -2156,7 +2214,10 @@ void BrowserWindow::closeEvent(QCloseEvent *event)
         sessionTimer_.stop();
         saveVideoLibrary();
         if (!options_.isEphemeral()) {  // sites marked as forgotten lose their cookies when the browser is closed
-            for (const QString &site : forgetSites_.sites()) cookies_->removeSite(site);
+            for (const QString &site : forgetSites_.sites()) {
+                cookies_->removeSite(site);
+                for (CookieList *list : std::as_const(containerCookies_)) list->removeSite(site);
+            }
         }
         if (settings_.clearDataOnExit && !options_.isEphemeral()) {
             for (QWebEngineProfile *p : allProfiles()) {

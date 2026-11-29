@@ -3,6 +3,7 @@
 
 #include "browser_page.h"
 #include "browser_tab.h"
+#include "cookies_dialog.h"
 #include "tab_widget.h"
 #include "core/json_io.h"
 #include "net/download_manager.h"
@@ -352,6 +353,7 @@ QWebEngineProfile *BrowserWindow::profileFor(const QString &containerId)
         profile->setPersistentCookiesPolicy(QWebEngineProfile::AllowPersistentCookies);
     }
     containerProfiles_.insert(containerId, profile);
+    containerCookies_.insert(containerId, new CookieList(profile->cookieStore(), this));  // watches the container's cookies
     configureProfile(profile);
     return profile;
 }

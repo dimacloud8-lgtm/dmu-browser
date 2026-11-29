@@ -1,5 +1,7 @@
 #include "cookies_dialog.h"
 
+#include <QComboBox>
+
 #include <QDateTime>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -80,12 +82,23 @@ int CookieList::removeAll()
     return count;
 }
 
-CookiesDialog::CookiesDialog(CookieList *list, QWidget *parent) : QDialog(parent), list_(list)
+CookiesDialog::CookiesDialog(CookieList *list, QWidget *parent)
+    : CookiesDialog(QList<QPair<QString, CookieList *>>{{QString(), list}}, parent)
+{
+}
+
+CookiesDialog::CookiesDialog(const QList<QPair<QString, CookieList *>> &sources, QWidget *parent)
+    : QDialog(parent), sources_(sources), list_(sources.first().second)
 {
     setWindowTitle(QStringLiteral("Cookie та дані сайтів"));
     resize(720, 520);
     auto *layout = new QVBoxLayout(this);
 
+    if (sources_.size() > 1) {
+        source_ = new QComboBox(this);
+        for (const auto &source : std::as_const(sources_)) source_->addItem(source.first);
+        layout->addWidget(source_);
+    }
     search_ = new QLineEdit(this);
     search_->setPlaceholderText(QStringLiteral("Пошук сайту"));
     search_->setClearButtonEnabled(true);
@@ -100,8 +113,8 @@ CookiesDialog::CookiesDialog(CookieList *list, QWidget *parent) : QDialog(parent
     tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     layout->addWidget(tree_, 1);
 
-    auto *summary = new QLabel(this);
-    layout->addWidget(summary);
+    summary_ = new QLabel(this);
+    layout->addWidget(summary_);
     auto *note = new QLabel(QStringLiteral(
         "Показано cookie, які сайти встановили в цьому сеансі (Qt не віддає cookie з минулих сеансів). "
         "«Видалити всі» очищає й старі cookie."), this);
@@ -117,11 +130,7 @@ CookiesDialog::CookiesDialog(CookieList *list, QWidget *parent) : QDialog(parent
     layout->addLayout(buttons);
 
     connect(search_, &QLineEdit::textChanged, this, &CookiesDialog::refresh);
-    connect(list_, &CookieList::changed, this, [this, summary] {
-        summary->setText(QStringLiteral("Усього cookie: %1 · сайтів: %2")
-                             .arg(list_->cookies().size()).arg(list_->bySite().size()));
-        refresh();
-    });
+    if (source_) connect(source_, &QComboBox::currentIndexChanged, this, &CookiesDialog::select);
     connect(removeSelected, &QPushButton::clicked, this, [this] {
         for (QTreeWidgetItem *item : tree_->selectedItems()) {
             if (!item->parent()) list_->removeSite(item->data(0, Qt::UserRole).toString());
@@ -133,8 +142,21 @@ CookiesDialog::CookiesDialog(CookieList *list, QWidget *parent) : QDialog(parent
             QStringLiteral("Видалити всі cookie (%1)? Вас буде вилучено з акаунтів сайтів.").arg(list_->cookies().size()));
         if (answer == QMessageBox::Yes) list_->removeAll();
     });
-    summary->setText(QStringLiteral("Завантаження…"));
-    refresh();
+    select(0);
+}
+
+// Shows the cookies of one profile and follows its changes.
+void CookiesDialog::select(int index)
+{
+    if (index < 0 || index >= sources_.size()) return;
+    disconnect(listConnection_);
+    list_ = sources_.at(index).second;
+    const auto update = [this] {
+        summary_->setText(QStringLiteral("Усього cookie: %1 · сайтів: %2").arg(list_->cookies().size()).arg(list_->bySite().size()));
+        refresh();
+    };
+    listConnection_ = connect(list_, &CookieList::changed, this, update);
+    update();
 }
 
 void CookiesDialog::refresh()
