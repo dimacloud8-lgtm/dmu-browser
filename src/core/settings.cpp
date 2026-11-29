@@ -84,6 +84,7 @@ Settings loadSettings(const QString &path)
     s.videoRate = qBound(50, store.value("videoRate", defaults.videoRate).toInt(), 300);
     s.videoAutoFullscreen = store.value("videoAutoFullscreen", defaults.videoAutoFullscreen).toBool();
     s.videoGestures = store.value("videoGestures", defaults.videoGestures).toBool();
+    s.mouseGestures = store.value("mouseGestures", defaults.mouseGestures).toBool();
     s.tabArchiveDays = store.value("tabArchiveDays", defaults.tabArchiveDays).toInt();
     s.subtitleAuto = store.value("subtitleAuto", defaults.subtitleAuto).toBool();
     s.subtitleLang = store.value("subtitleLang", defaults.subtitleLang).toString().toLower();
@@ -179,6 +180,7 @@ bool saveSettings(const QString &path, const Settings &s)
     store.setValue("videoRate", qBound(50, s.videoRate, 300));
     store.setValue("videoAutoFullscreen", s.videoAutoFullscreen);
     store.setValue("videoGestures", s.videoGestures);
+    store.setValue("mouseGestures", s.mouseGestures);
     store.setValue("tabArchiveDays", s.tabArchiveDays);
     store.setValue("subtitleAuto", s.subtitleAuto);
     store.setValue("subtitleLang", s.subtitleLang);

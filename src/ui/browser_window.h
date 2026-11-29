@@ -147,6 +147,8 @@ private:
     void offerTranslation(BrowserTab *tab);
     void offerHttpFallback(BrowserTab *tab, const QUrl &failed);
     void selectTabOffset(int offset);
+    void runMouseGesture(BrowserTab *tab, const QString &path);
+    void applyMouseGestures();
     BrowserTab *currentTab() const;
     BrowserTab *tabAt(int index) const;
     void wireTab(BrowserTab *tab);
@@ -202,7 +204,7 @@ private:
     void saveVideoLibrary();
     void showSubscriptions();
     void updateSubscriptions(bool all);
-    void applySubscription(const QString &id, bool ok, const QByteArray &data, const QString &message);
+    void applySubscription(const QString &id, bool ok, const QByteArray &body, const QString &message);
     void saveSubscriptions();
     void captureThumbnail(BrowserTab *tab);
     void showTabPreview();

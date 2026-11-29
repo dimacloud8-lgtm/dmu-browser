@@ -4,6 +4,8 @@
 #include "tabs/split_layout.h"
 #include "tabs/tab_groups.h"
 
+#include "core/mouse_gestures.h"
+
 #include <QtTest>
 
 using namespace dmu::tabs;
@@ -307,6 +309,47 @@ private slots:
         QCOMPARE(c.pending(), QStringList{"https://p.com"});
         const auto back = OfflineCatalog::fromJson(c.toJson());
         QCOMPARE(back.all().size(), 1);
+    }
+
+    void mouseGestureTrackerReducesDragToDirections()
+    {
+        using namespace dmu::mousegesture;
+        StrokeTracker t;
+        QVERIFY(t.finish().isEmpty());                      // inactive tracker
+        t.begin({100, 100});
+        t.move({110, 104});                                 // jitter below the threshold
+        QVERIFY(t.path().isEmpty());
+        t.move({60, 100});                                  // left
+        t.move({20, 102});                                  // still left: no duplicate
+        QCOMPARE(t.path(), QString("L"));
+        t.move({20, 150});                                  // down
+        QCOMPARE(t.finish(), QString("LD"));
+        QVERIFY(!t.active());
+
+        t.begin({0, 0});
+        t.move({0, 50}); t.move({50, 50}); t.move({50, 0}); t.move({0, 0});   // D R U L = 4 strokes
+        QCOMPARE(t.path(), QString("DRUL"));
+        t.move({0, 50});                                    // fifth stroke: scribble, discarded
+        QVERIFY(t.finish().isEmpty());
+
+        t.begin({5, 5});
+        t.cancel();
+        QVERIFY(t.finish().isEmpty());
+    }
+
+    void mouseGestureBindings()
+    {
+        using namespace dmu::mousegesture;
+        QCOMPARE(actionFor("L"), Action::Back);
+        QCOMPARE(actionFor("DR"), Action::CloseTab);
+        QCOMPARE(actionFor("LRLR"), Action::None);
+        QCOMPARE(actionFor(""), Action::None);
+        for (auto it = defaultBindings().cbegin(); it != defaultBindings().cend(); ++it) {
+            QVERIFY(!actionId(it.value()).isEmpty());
+            QCOMPARE(actionFromId(actionId(it.value())), it.value());   // ids round-trip
+            QVERIFY(!actionTitle(it.value()).isEmpty());
+        }
+        QCOMPARE(actionFromId("nonsense"), Action::None);
     }
 };
 

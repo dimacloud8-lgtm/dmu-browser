@@ -85,7 +85,13 @@ bool ContainerStore::setRule(const QString &host, const QString &containerId)
     return true;
 }
 
-bool ContainerStore::removeRule(const QString &host) { return rules_.remove(siteForHost(host)) > 0; }
+bool ContainerStore::removeRule(const QString &host)
+{
+    const QString site = siteForHost(host);
+    if (!rules_.contains(site)) return false;
+    rules_.remove(site);
+    return true;
+}
 
 QString ContainerStore::ruleFor(const QString &host) const
 {

@@ -22,6 +22,9 @@ constexpr qint64 MaxFileBytes = 4 * 1024 * 1024;
 // UTF-16 with BOM, or Windows-1251 (common for Ukrainian/Russian .srt). nullopt when there are no valid cues.
 std::optional<QList<Cue>> parseSubtitles(const QByteArray &data);
 
+// Windows-1251 → text, independent of ICU/platform codecs.
+QString decodeWindows1251(const QByteArray &data);
+
 // Decoded text of a subtitle file (encoding detection as above).
 QString decodeSubtitleText(const QByteArray &data);
 

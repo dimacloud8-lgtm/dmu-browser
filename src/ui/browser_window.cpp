@@ -3,6 +3,7 @@
 #include "window_geometry.h"
 
 #include "core/app_info.h"
+#include "core/mouse_gestures.h"
 #include "core/reading_stats.h"
 #include "core/webapp.h"
 #include "core/json_io.h"
@@ -432,6 +433,7 @@ void BrowserWindow::applySettings()
     applyExtensions();
     applyShield();
     applyVideoScript();
+    applyMouseGestures();
 }
 
 // Fingerprint / geolocation shield: runs at document start in every frame (see resources/js/fingerprint.js).
@@ -892,6 +894,8 @@ void BrowserWindow::wireTab(BrowserTab *tab)
         if (recordHistory_ && !tab->isInternal()) history_->updateTitle(tab->url(), title);
         if (tab == currentTab()) updateWindowTitle();
     });
+    tab->setMouseGesturesEnabled(settings_.mouseGestures);
+    connect(tab, &BrowserTab::mouseGestureRequested, this, [this, tab](const QString &path) { runMouseGesture(tab, path); });
     connect(tab, &BrowserTab::searchRequested, this, [this](const QString &text) {
         openTab(url::searchUrl(text, settings_.searchEngine));
     });
@@ -1352,6 +1356,38 @@ void BrowserWindow::reopenClosedTab()
     openTab(QUrl(closedTabs_.takeFirst()));
 }
 
+// Mouse gesture → browser action. The tab is checked: it may be closed before the queued call runs.
+void BrowserWindow::runMouseGesture(BrowserTab *tab, const QString &path)
+{
+    using mousegesture::Action;
+    if (!tab || tabs_->indexOf(tab) < 0) return;
+    switch (mousegesture::actionFor(path)) {
+    case Action::Back: tab->view()->back(); break;
+    case Action::Forward: tab->view()->forward(); break;
+    case Action::Reload: tab->view()->reload(); break;
+    case Action::NewTab: openTab(QUrl()); break;
+    case Action::CloseTab: closeTab(tabs_->indexOf(tab)); break;
+    case Action::ReopenTab: reopenClosedTab(); break;
+    case Action::NextTab: selectTabOffset(1); break;
+    case Action::PreviousTab: selectTabOffset(-1); break;
+    case Action::Home: goHome(tab); break;
+    case Action::ScrollTop:
+        tab->page()->runJavaScript(QStringLiteral("window.scrollTo({top:0,behavior:'smooth'})"));
+        break;
+    case Action::ScrollBottom:
+        tab->page()->runJavaScript(QStringLiteral("window.scrollTo({top:document.documentElement.scrollHeight,behavior:'smooth'})"));
+        break;
+    case Action::None: break;
+    }
+}
+
+void BrowserWindow::applyMouseGestures()
+{
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (BrowserTab *tab = tabAt(i)) tab->setMouseGesturesEnabled(settings_.mouseGestures);
+    }
+}
+
 void BrowserWindow::selectTabOffset(int offset)
 {
     const int count = tabs_->count();
@@ -1669,7 +1705,7 @@ void BrowserWindow::updateSubscriptions(bool all)
 }
 
 // A downloaded list goes to the filters it belongs to; the outcome is remembered per list.
-void BrowserWindow::applySubscription(const QString &id, bool ok, const QByteArray &data, const QString &message)
+void BrowserWindow::applySubscription(const QString &id, bool ok, const QByteArray &body, const QString &message)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const privacy::Subscription *s = subscriptions_.find(id);
@@ -1679,7 +1715,7 @@ void BrowserWindow::applySubscription(const QString &id, bool ok, const QByteArr
         saveSubscriptions();
         return;
     }
-    const QString text = QString::fromUtf8(data);
+    const QString text = QString::fromUtf8(body);
     QString status;
     bool applied = false;
     if (s->kind == privacy::Subscription::Kind::Malicious) {
@@ -1692,7 +1728,7 @@ void BrowserWindow::applySubscription(const QString &id, bool ok, const QByteArr
         QString error;
         bool hostsOk = false;
         if (temp.open()) {
-            temp.write(data);
+            temp.write(body);
             temp.flush();
             hostsOk = filter_->importList(temp.fileName(), FilterInterceptor::ImportMode::Merge, &error);
         }

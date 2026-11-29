@@ -46,6 +46,7 @@ set(DMU_CORE_SOURCES
     src/core/containers.cpp
     src/core/video_library.cpp
     src/core/subtitles.cpp
+    src/core/mouse_gestures.cpp
     src/core/reading_stats.cpp
     src/privacy/cosmetic_filters.cpp
     src/privacy/list_subscriptions.cpp

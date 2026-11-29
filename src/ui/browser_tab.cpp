@@ -70,6 +70,7 @@ BrowserTab::BrowserTab(const TabServices &services, QWidget *parent)
     connect(contentSplitter_, &QSplitter::splitterMoved, this, [this] { clampSplitRatio(); });
     connect(webView, &WebView::searchRequested, this, &BrowserTab::searchRequested);
     connect(webView, &WebView::translateRequested, this, &BrowserTab::translateRequested);
+    connect(webView, &WebView::mouseGestureRequested, this, &BrowserTab::mouseGestureRequested);
     page_ = new BrowserPage(services.profile, services.policy, view_);
     page_->setWindowFactory(services.windowFactory);
     page_->setStatsStore(services.stats);
@@ -389,5 +390,10 @@ void BrowserTab::toggleDevTools()
 }
 
 void BrowserTab::printToPdf(const QString &path) { page_->printToPdf(path); }
+
+void BrowserTab::setMouseGesturesEnabled(bool on)
+{
+    if (auto *web = qobject_cast<WebView *>(view_)) web->setMouseGesturesEnabled(on);
+}
 
 } // namespace dmu

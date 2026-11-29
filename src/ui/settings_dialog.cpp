@@ -131,12 +131,14 @@ SettingsDialog::SettingsDialog(const Settings &current, const Policy &policy,
     form->addRow(QStringLiteral("Присипляти вкладку після"), sleepAfter_);
     sleepAfter_->setEnabled(current.sleepingTabs);
     connect(sleepingTabs_, &QCheckBox::toggled, sleepAfter_, &QWidget::setEnabled);
+    mouseGestures_ = check(QStringLiteral("Жести миші: права кнопка + рух (← назад, → вперед, ↑ оновити, ↓ нова вкладка, ↓→ закрити)"),
+                           current.mouseGestures);
     extensionsEnabled_ = check(QStringLiteral("Дозволити розширення (скрипти на сторінках; лише звичайні вікна)"),
                                current.extensionsEnabled);
 
     for (auto *box : {httpsOnly_, sendGpc_, blockTrackers_, blockThirdPartyCookies_,
                       restoreSession_, askDownload_, clearOnExit_, webgl_, fingerprint_, approxLocation_,
-                      translateOffer_, extensionsEnabled_, sleepingTabs_}) {
+                      translateOffer_, extensionsEnabled_, sleepingTabs_, mouseGestures_}) {
         form->addRow(box);
         if (box == httpsOnly_) form->addRow(httpsExceptions_);
     }
@@ -225,6 +227,7 @@ Settings SettingsDialog::result() const
     s.translateOffer = translateOffer_->isChecked();
     s.extensionsEnabled = extensionsEnabled_->isChecked();
     s.sleepingTabs = sleepingTabs_->isChecked();
+    s.mouseGestures = mouseGestures_->isChecked();
     s.sleepAfterMinutes = sleepAfter_->value();
     return s;
 }

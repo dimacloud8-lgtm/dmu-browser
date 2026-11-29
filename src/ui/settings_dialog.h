@@ -53,6 +53,7 @@ private:
     QCheckBox *translateOffer_{};
     QCheckBox *extensionsEnabled_{};
     QCheckBox *sleepingTabs_{};
+    QCheckBox *mouseGestures_{};
     QSpinBox *sleepAfter_{};
 };
 

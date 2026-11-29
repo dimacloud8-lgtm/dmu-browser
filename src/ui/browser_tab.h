@@ -49,6 +49,7 @@ public:
 
     BrowserPage *page() const { return page_; }
     QWebEngineView *view() const { return view_; }
+    void setMouseGesturesEnabled(bool on);
 
     void load(const QUrl &url);
     void showInternalHtml(const QString &html);
@@ -129,6 +130,7 @@ signals:
     void httpsLoadFailed(const QUrl &url);
     void searchRequested(const QString &text);
     void translateRequested();
+    void mouseGestureRequested(const QString &path);
     void splitStateChanged(bool open);
 
 protected:

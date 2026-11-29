@@ -4,6 +4,7 @@
 #include <QContextMenuEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QMenu>
 #include <QWebEngineContextMenuRequest>
 
@@ -28,8 +29,49 @@ bool WebView::event(QEvent *event)
     return QWebEngineView::event(event);
 }
 
+void WebView::setMouseGesturesEnabled(bool on)
+{
+    mouseGestures_ = on;
+    if (!on) tracker_.cancel();
+}
+
 bool WebView::eventFilter(QObject *watched, QEvent *event)
 {
+    // Right button + drag. The press and moves still reach the page; only a completed, bound gesture swallows the context menu.
+    if (mouseGestures_) {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress: {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::RightButton) {
+                suppressContextMenu_ = false;
+                tracker_.begin(mouse->globalPosition().toPoint());
+            } else {
+                tracker_.cancel();  // another button pressed: not a gesture
+            }
+            break;
+        }
+        case QEvent::MouseMove: {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (tracker_.active()) {
+                if (mouse->buttons().testFlag(Qt::RightButton)) tracker_.move(mouse->globalPosition().toPoint());
+                else tracker_.cancel();
+            }
+            break;
+        }
+        case QEvent::MouseButtonRelease: {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::RightButton && tracker_.active()) {
+                const QString path = tracker_.finish();
+                if (!path.isEmpty() && mousegesture::actionFor(path) != mousegesture::Action::None) {
+                    suppressContextMenu_ = true;
+                    emit mouseGestureRequested(path);
+                }
+            }
+            break;
+        }
+        default: break;
+        }
+    }
     if (!dropAcceptor_) return QWebEngineView::eventFilter(watched, event);
     switch (event->type()) {
     case QEvent::DragEnter:
@@ -61,6 +103,11 @@ bool WebView::eventFilter(QObject *watched, QEvent *event)
 
 void WebView::contextMenuEvent(QContextMenuEvent *event)
 {
+    if (suppressContextMenu_) {
+        suppressContextMenu_ = false;
+        event->accept();
+        return;
+    }
     QMenu *menu = createStandardContextMenu();
     menu->setAttribute(Qt::WA_DeleteOnClose);
 

@@ -33,6 +33,7 @@ struct Settings {
     int subtitleSize{100};         // 50..300 %
     QString subtitleColor{QStringLiteral("white")};  // white | yellow | cyan | green
     int subtitleBackground{60};    // 0..100 %
+    bool mouseGestures{true};      // жести миші: права кнопка + рух (Назад/Вперед/Нова вкладка тощо)
     bool videoGestures{true};      // відео: колесо в повноекранному режимі — гучність, Shift — перемотування, Ctrl — яскравість
     QString aiModel{QStringLiteral("claude-haiku-5-5")};  // модель AI-асистента
     bool aiConsent{false};         // згода на надсилання тексту сторінок до API Anthropic
