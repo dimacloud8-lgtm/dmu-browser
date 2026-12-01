@@ -22,8 +22,11 @@ New-Item -Force -ItemType Directory $OutDir | Out-Null
 
 function Download-First([string[]]$urls, [string]$file) {
   foreach ($u in $urls) {
-    try { Write-Host "Завантаження $u"; Invoke-WebRequest -Uri $u -OutFile $file -UseBasicParsing; if ((Get-Item $file).Length -gt 1MB) { return } }
-    catch { Write-Warning "Не вдалося: $u ($($_.Exception.Message))" }
+    Write-Host "Завантаження $u"
+    & curl.exe -L --fail --retry 3 --retry-delay 5 -sS -o $file $u
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $file) -and (Get-Item $file).Length -gt 5MB) { return }
+    Write-Warning "Не вдалося завантажити: $u (код $LASTEXITCODE)"
+    Remove-Item $file -Force -ErrorAction SilentlyContinue
   }
   throw "Не вдалося завантажити CEF з жодного джерела. Завантажте вручну та вкажіть -CefRoot."
 }
@@ -43,17 +46,30 @@ if (-not $CefRoot) {
     $name = "cef_binary_3.2623.1401.gb90a3be_$plat"
     $urls = @(
       "https://github.com/cztomczak/cefpython/releases/download/v49-upstream/$name.zip",
-      "https://downloads.sourceforge.net/project/cef-python.mirror/v49-upstream/$name.zip")
+      "https://sourceforge.net/projects/cef-python.mirror/files/v49-upstream/$name.zip/download")
     $archive = Join-Path $work 'cef.zip'
     Download-First $urls $archive
     Expand-Archive -Path $archive -DestinationPath $work -Force
   }
   $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
   Write-Host "SHA-256 архіву CEF: $hash"
-  $CefRoot = (Get-ChildItem $work -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'cmake/FindCEF.cmake') } | Select-Object -First 1).FullName
-  if (-not $CefRoot) { throw "У $work не знайдено CEF (cmake/FindCEF.cmake)." }
+  # Корінь CEF = батьківська папка каталогу cmake з FindCEF.cmake (архіви можуть розпаковуватись із верхньою папкою або без неї).
+  $find = Get-ChildItem $work -Recurse -Filter FindCEF.cmake -File -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($find) {
+    $CefRoot = Split-Path -Parent (Split-Path -Parent $find.FullName)
+  } else {
+    Write-Host "Структура розпакованого архіву (для діагностики):"
+    Get-ChildItem $work -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\locales\\' } |
+      Select-Object -First 120 | ForEach-Object { Write-Host ("  " + $_.FullName.Substring($work.Length)) }
+    throw "У $work не знайдено cmake/FindCEF.cmake — архів CEF має інший склад."
+  }
 }
 Write-Host "CEF_ROOT = $CefRoot"
+
+# Архіви CEF 49 містять лише Release; FindCEF очікує й Debug — підставляємо Release як Debug (Debug не збираємо).
+if (-not (Test-Path (Join-Path $CefRoot 'Debug')) -and (Test-Path (Join-Path $CefRoot 'Release'))) {
+  New-Item -ItemType Junction -Path (Join-Path $CefRoot 'Debug') -Target (Join-Path $CefRoot 'Release') | Out-Null
+}
 
 $bd = Join-Path $legacy "build/$Target-$Arch"
 $cmakeArgs = @('-S', $legacy, '-B', $bd, '-G', 'Visual Studio 17 2022', '-A', $(if ($Arch -eq 'x86') { 'Win32' } else { 'x64' }), "-DCEF_ROOT=$CefRoot")

@@ -29,6 +29,9 @@ foreach(_v CEF_COMPILER_FLAGS CEF_COMPILER_FLAGS_DEBUG CEF_COMPILER_FLAGS_RELEAS
   endif()
 endforeach()
 
+# Логічна ціль libcef_lib (у дистрибутиві CEF її створює кореневий CMakeLists, а не FindCEF).
+ADD_LOGICAL_TARGET("libcef_lib" "${CEF_LIB_DEBUG}" "${CEF_LIB_RELEASE}")
+
 add_subdirectory(${CEF_LIBCEF_DLL_WRAPPER_PATH} libcef_dll_wrapper)
 
 set(DMU_CORE_SRCS
@@ -63,6 +66,8 @@ target_include_directories(${DMU_TARGET} PRIVATE src ${CEF_ROOT})
 target_compile_definitions(${DMU_TARGET} PRIVATE
   DMU_VERSION_STR="${PROJECT_VERSION}" DMU_DEFAULT_GPU_OFF=${DMU_GPU_OFF})
 target_link_libraries(${DMU_TARGET} libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS} shell32 comctl32)
+# Вихідні файли — UTF-8 (українські рядки); без /utf-8 MSVC читає їх як ANSI.
+target_compile_options(${DMU_TARGET} PRIVATE /utf-8)
 # Маніфест вбудовано через legacy.rc.
 set_property(TARGET ${DMU_TARGET} APPEND_STRING PROPERTY LINK_FLAGS " /MANIFEST:NO")
 
@@ -75,5 +80,6 @@ if(DMU_BUILD_TESTS)
   add_executable(dmu_core_tests tests/test_core.cpp ${DMU_CORE_SRCS})
   target_include_directories(dmu_core_tests PRIVATE src)
   set_target_properties(dmu_core_tests PROPERTIES CXX_STANDARD 14)
+  target_compile_options(dmu_core_tests PRIVATE /utf-8)
   add_test(NAME dmu_core_tests COMMAND dmu_core_tests)
 endif()

@@ -1141,8 +1141,8 @@ private slots:
 
         // UTF-8 BOM, UTF-16 and Windows-1251
         QVERIFY(parseSubtitles(QByteArray("\xEF\xBB\xBF") + srt));
-        QStringEncoder cp1251("Windows-1251");
-        const QByteArray legacy = QByteArray("1\n00:00:01,000 --> 00:00:02,000\n") + QByteArray(cp1251("Привіт")) + "\n";
+        // «Привіт» у Windows-1251, задано вручну: на Windows Qt може не мати кодека Windows-1251
+        const QByteArray legacy = QByteArray("1\n00:00:01,000 --> 00:00:02,000\n") + QByteArray::fromHex("CFF0E8E2B3F2") + "\n";
         const auto old = parseSubtitles(legacy);
         QVERIFY(old);
         QCOMPARE(old->at(0).text, QString("Привіт"));
