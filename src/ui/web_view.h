@@ -1,7 +1,5 @@
 #pragma once
 
-#include "core/mouse_gestures.h"
-
 #include <QUrl>
 #include <QWebEngineView>
 #include <functional>
@@ -24,14 +22,12 @@ public:
     // Приймає посилання, перетягнуте з іншої панелі: предикат вирішує, чи адреса підходить.
     void setLinkDropAcceptor(std::function<bool(const QUrl &)> acceptor) { dropAcceptor_ = std::move(acceptor); }
     static QUrl dropUrl(const QMimeData *mime);
-    void setMouseGesturesEnabled(bool on);
 
 signals:
     void searchRequested(const QString &text);
     void translateRequested();
     void splitLinkRequested(const QUrl &url);
     void linkDropped(const QUrl &url);
-    void mouseGestureRequested(const QString &path);
 
 protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
@@ -42,9 +38,6 @@ private:
     bool translateAvailable_{false};
     bool splitLinkAvailable_{false};
     std::function<bool(const QUrl &)> dropAcceptor_;
-    bool mouseGestures_{false};
-    bool suppressContextMenu_{false};
-    mousegesture::StrokeTracker tracker_;
 };
 
 } // namespace dmu

@@ -1,0 +1,27 @@
+#include <windows.h>
+
+1 ICON "../../icons/dmu.ico"
+1 24 "dmu_legacy.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,24,0,0
+ PRODUCTVERSION 0,24,0,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041904B0"
+    BEGIN
+      VALUE "FileDescription", "DMU Legacy (Windows XP/7/8.1)"
+      VALUE "ProductName", "DMU Legacy"
+      VALUE "FileVersion", "0.24.0"
+      VALUE "ProductVersion", "0.24.0"
+      VALUE "OriginalFilename", "DMU-Legacy.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0419, 1200
+  END
+END

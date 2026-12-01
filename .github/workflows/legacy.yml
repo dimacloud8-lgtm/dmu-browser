@@ -1,0 +1,51 @@
+name: build-legacy
+
+on:
+  push:
+    paths: ['legacy/**', 'VERSION', 'icons/**', '.github/workflows/legacy.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  legacy:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: win7, arch: x86 }
+          - { target: win7, arch: x64 }
+          - { target: xp, arch: x86 }
+          - { target: xp, arch: x64 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Встановити toolset v141_xp (лише XP)
+        if: matrix.target == 'xp'
+        shell: pwsh
+        run: |
+          $inst = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+          $vs = & "$inst\vswhere.exe" -latest -property installationPath
+          $p = Start-Process "$inst\vs_installer.exe" -Wait -PassThru -ArgumentList @(
+            'modify', '--installPath', "`"$vs`"",
+            '--add', 'Microsoft.VisualStudio.Component.VC.v141.x86.x64',
+            '--add', 'Microsoft.VisualStudio.Component.WinXP',
+            '--quiet', '--norestart', '--noUpdateInstaller')
+          if ($p.ExitCode -notin 0, 3010) { throw "vs_installer завершився з кодом $($p.ExitCode)" }
+
+      - name: Збірка
+        shell: pwsh
+        run: ./legacy/scripts/Build-Legacy.ps1 -Target ${{ matrix.target }} -Arch ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DMU-Legacy-${{ matrix.target }}-${{ matrix.arch }}
+          path: legacy/dist/*
+
+      - name: Release (теги legacy-v*)
+        if: startsWith(github.ref, 'refs/tags/legacy-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: legacy/dist/*.zip

@@ -264,9 +264,9 @@ void HistoryPanel::deleteByPeriod()
         emit everythingCleared();
     } else {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        const qint64 fromMs = range.from.isNull() ? 0 : range.from.toMSecsSinceEpoch();
-        const qint64 toMs = range.to.isNull() ? now : range.to.toMSecsSinceEpoch() - 1;  // `to` не включно
-        emit periodCleared(fromMs, toMs);
+        const qint64 from = range.from.isNull() ? 0 : range.from.toMSecsSinceEpoch();
+        const qint64 to = range.to.isNull() ? now : range.to.toMSecsSinceEpoch() - 1;  // `to` не включно
+        emit periodCleared(from, to);
     }
 }
 
