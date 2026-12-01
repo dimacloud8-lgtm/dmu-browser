@@ -53,15 +53,16 @@ if (-not $CefRoot) {
   }
   $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
   Write-Host "SHA-256 архіву CEF: $hash"
-  # Корінь CEF = батьківська папка каталогу cmake з FindCEF.cmake (архіви можуть розпаковуватись із верхньою папкою або без неї).
-  $find = Get-ChildItem $work -Recurse -Filter FindCEF.cmake -File -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($find) {
-    $CefRoot = Split-Path -Parent (Split-Path -Parent $find.FullName)
+  # Корінь CEF = батьківська папка libcef_dll (є і в сучасних, і в старих дистрибутивах CEF).
+  $wrapper = Get-ChildItem $work -Recurse -Filter CMakeLists.txt -File -ErrorAction SilentlyContinue |
+    Where-Object { (Split-Path -Leaf $_.DirectoryName) -eq 'libcef_dll' } | Select-Object -First 1
+  if ($wrapper) {
+    $CefRoot = Split-Path -Parent $wrapper.DirectoryName
   } else {
     Write-Host "Структура розпакованого архіву (для діагностики):"
-    Get-ChildItem $work -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\locales\\' } |
-      Select-Object -First 120 | ForEach-Object { Write-Host ("  " + $_.FullName.Substring($work.Length)) }
-    throw "У $work не знайдено cmake/FindCEF.cmake — архів CEF має інший склад."
+    Get-ChildItem $work -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 120 |
+      ForEach-Object { Write-Host ("  " + $_.FullName.Substring($work.Length)) }
+    throw "У $work не знайдено libcef_dll/CMakeLists.txt — архів CEF має інший склад."
   }
 }
 Write-Host "CEF_ROOT = $CefRoot"

@@ -1,3 +1,7 @@
+# v0.24.5 — DMU Legacy: скрипт знаходить корінь CEF 49
+
+- У 0.24.4 CMake уже підтримував старий склад CEF 49, але `Build-Legacy.ps1` усе ще вимагав `cmake/FindCEF.cmake` і зупиняв збірку XP до CMake. Тепер корінь CEF визначається за `libcef_dll/CMakeLists.txt` (є в усіх дистрибутивах).
+
 # v0.24.4 — DMU Legacy: збірка з CEF 49 (старий склад дистрибутива)
 
 - Лог CI показав: **Win7 x86/x64 збираються повністю** (компіляція, компонування, тести ядра, пакування; архіви `DMU-Legacy-<ver>-win7-x86|x64.zip`). Архів CEF 49 має старий склад (немає `cmake/FindCEF.cmake`, є `macros.cmake` і `libcef_dll/CMakeLists.txt`). Додано `legacy/cmake/CefOldLayout.cmake`: відтворює налаштування кореневого CMake дистрибутива 3.2623 (без `/WX`) і підключає `libcef_wrapper`; `CMakeLists.txt` сам обирає потрібний режим; файли CEF копіюються цілими папками Release/Resources. Конфігурацію перевірено пробним запуском CMake з імітацією дистрибутива; справжню збірку XP ще не запускали.
